@@ -1,7 +1,7 @@
 /**
  * live_capture.js - Continuous Live Screen Capture + ROI Cropper + Always-On-Top Floating PiP HUD
  * Uses standard browser getDisplayMedia() + Frame Stability Detection + Document PiP / Video PiP fallback.
- * Works across all 4 games in PuzzleHub with zero extension installation required.
+ * Works across all 5 games in PuzzleHub with zero extension installation required.
  */
 
 (function () {

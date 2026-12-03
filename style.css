@@ -944,3 +944,81 @@ kbd {
 .live-crop-panel {
   margin-bottom: 18px;
 }
+
+/* Sokoban (Đẩy Thùng) Board & Grouped Arrow Pills */
+.sk-board-wrap {
+  max-width: 560px;
+  margin-left: auto;
+  margin-right: auto;
+  background: #071422;
+}
+
+.sk-grouped-section {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-bottom: 14px;
+}
+
+.sk-grouped-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sk-group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: rgba(14, 38, 56, 0.85);
+  color: #bae6fd;
+  transition: all 0.14s ease;
+}
+
+.sk-group-pill.is-push {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.sk-group-pill:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.sk-group-pill.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+.sk-group-pill.is-push.active {
+  background: #d97706;
+  border-color: #fbbf24;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.5);
+}
+
+.sk-group-pill.passed {
+  opacity: 0.45;
+}
+
+.sk-g-arrow {
+  font-size: 0.96rem;
+  line-height: 1;
+}
+
+.move-item.sk-move-push {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.move-item.sk-move-push .move-arrow {
+  color: #fde68a;
+}

@@ -31,6 +31,9 @@
         <button class="menu-tab" data-game="game4" role="tab" aria-selected="false">
           <span class="tab-name">🔮 Line 98</span>
         </button>
+        <button class="menu-tab" data-game="game5" role="tab" aria-selected="false">
+          <span class="tab-name">📦 Đẩy Thùng</span>
+        </button>
       </nav>
     </header>
 
@@ -440,6 +443,121 @@
         </section>
       </main>
     </section>
+
+    <!-- ============================================================ -->
+    <!-- SOKOBAN (ĐẨY THÙNG)                                          -->
+    <!-- ============================================================ -->
+    <section id="view-game5" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Đẩy Thùng — Tìm đường đẩy thùng tối ưu ngắn nhất</h2>
+          <p class="subtitle">Tự nhận diện kích thước lưới, tường gạch, thùng, đích (kể cả đích ẩn dưới nhân vật) và chạy A* tìm đường ngắn nhất tuyệt đối</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill" title="Tiêu chí tối ưu đường đi">
+            <span>Tối ưu theo:</span>
+            <select id="skModeSelect">
+              <option value="steps" selected>Ít bước nhất (chuẩn Bước)</option>
+              <option value="pushes">Ít lần đẩy nhất</option>
+            </select>
+          </label>
+          <label class="setting-pill" title="Tự phát hiện hoặc ép kích thước lưới Hàng × Cột">
+            <span>Lưới:</span>
+            <select id="skGridSelect">
+              <option value="auto" selected>Tự động</option>
+              <option value="6x6">6 × 6</option>
+              <option value="7x7">7 × 7</option>
+              <option value="7x8">7 × 8</option>
+              <option value="8x8">8 × 8</option>
+              <option value="8x9">8 × 9</option>
+              <option value="9x9">9 × 9</option>
+              <option value="9x10">9 × 10</option>
+              <option value="10x10">10 × 10</option>
+              <option value="10x12">10 × 12</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="skDropzone" class="dropzone" tabindex="0" role="button" aria-label="Tải ảnh Đẩy Thùng">
+          <input id="skFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">📦</div>
+            <div class="dropzone-text">
+              <strong>Kéo thả ảnh Đẩy Thùng vào đây</strong>, bấm chọn file, hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> dán ảnh
+            </div>
+            <div class="dropzone-hint">Tự nhận diện mọi bản đồ (6×6, 7×8, 9×9...), tự phát hiện đích ẩn dưới nhân vật và giải A* chuẩn tối ưu</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="skStatusBanner" class="status-banner hidden"></div>
+
+      <main id="skWorkspace" class="workspace hidden">
+        <!-- Left: Annotated Screenshot + Quick Tile Editor -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Ảnh nhận diện &amp; Chỉnh bản đồ nhanh</h2>
+            <span id="skDiagBadge" class="badge"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="skSourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div class="editor-box">
+            <div class="editor-header">
+              <h3>Sửa ô nhanh (nếu bị che hoặc muốn thử biến thể)</h3>
+            </div>
+            <p class="editor-hint">Chọn loại ô bên dưới rồi bấm vào ô tương ứng trên bàn cờ bên phải, sau đó bấm <strong>Tìm đường ngắn nhất</strong>.</p>
+            <div id="skPaletteBar" class="palette-bar"></div>
+            <div class="solve-bar">
+              <button id="skSolveBtn" class="btn btn-primary">⚡ Tìm đường ngắn nhất</button>
+              <button id="skReanalyzeBtn" class="btn btn-ghost">↻ Quét lại ảnh</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Digital Sokoban Board + Playback + Grouped Arrow Keys -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Mô phỏng đẩy thùng &amp; Đường đi tối ưu</h2>
+            <div id="skSolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="skPlaybackBar" class="playback-bar hidden">
+            <div class="playback-controls">
+              <button id="skFirstStepBtn" class="btn btn-sm" title="Về ban đầu (Home)">⏮</button>
+              <button id="skPrevStepBtn" class="btn btn-sm" title="Bước trước (←)">◀ Trước</button>
+              <span id="skStepCounter" class="step-counter">Bước 0 / 0</span>
+              <button id="skNextStepBtn" class="btn btn-sm btn-primary" title="Bước tiếp (→)">Tiếp ▶</button>
+              <button id="skAutoPlayBtn" class="btn btn-sm" title="Tự động chạy">▶ Tự chạy</button>
+            </div>
+            <div id="skCurrentMoveCallout" class="move-callout"></div>
+          </div>
+
+          <div class="canvas-wrap sk-board-wrap">
+            <canvas id="skBoardCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div id="skGroupedSection" class="sk-grouped-section hidden">
+            <div class="moves-header">
+              <h3>Chuỗi phím bấm nhanh (gộp hướng liên tiếp)</h3>
+              <span class="badge" style="font-size:0.72rem;">Bấm cụm để nhảy tới</span>
+            </div>
+            <div id="skGroupedBar" class="sk-grouped-bar"></div>
+          </div>
+
+          <div id="skMovesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Danh sách từng bước chi tiết</h3>
+              <button id="skCopyMovesBtn" class="btn btn-sm">📋 Sao chép</button>
+            </div>
+            <div id="skMovesList" class="moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
   </div>
 
   <!-- Water Sort modules -->
@@ -454,11 +572,15 @@
   <!-- Line 98 modules -->
   <script src="line98_vision.js"></script>
   <script src="line98_solver.js"></script>
+  <!-- Sokoban (Đẩy Thùng) modules -->
+  <script src="sokoban_vision.js"></script>
+  <script src="sokoban_solver.js"></script>
   <!-- Hub & App controllers -->
   <script src="app.js"></script>
   <script src="jigsaw_app.js"></script>
   <script src="unblock_app.js"></script>
   <script src="line98_app.js"></script>
+  <script src="sokoban_app.js"></script>
   <script src="live_capture.js"></script>
 </body>
 </html>
