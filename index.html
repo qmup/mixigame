@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puzzle Bot Hub — Giải tối ưu trò chơi từ ảnh</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Brand & Game Menu -->
+    <header class="hub-header">
+      <div class="header-title">
+        <span class="logo-badge">🤖</span>
+        <div>
+          <h1>Puzzle Bot Hub</h1>
+          <p class="subtitle">Up ảnh hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> để tự nhận diện &amp; tìm nước đi tối ưu nhất</p>
+        </div>
+      </div>
+
+      <nav class="game-menu" role="tablist" aria-label="Chọn trò chơi">
+        <button class="menu-tab active" data-game="game1" role="tab" aria-selected="true">
+          <span class="tab-name">🧩 Jigsaw Shift</span>
+        </button>
+        <button class="menu-tab" data-game="game2" role="tab" aria-selected="false">
+          <span class="tab-name">🧪 Water Sort</span>
+        </button>
+        <button class="menu-tab" data-game="game3" role="tab" aria-selected="false">
+          <span class="tab-name">🟥 Unblock Matrix</span>
+        </button>
+        <button class="menu-tab" data-game="game4" role="tab" aria-selected="false">
+          <span class="tab-name">🔮 Line 98</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- ============================================================ -->
+    <!-- JIGSAW SHIFT                                                 -->
+    <!-- ============================================================ -->
+    <section id="view-game1" class="game-view active">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Jigsaw Shift — Tự ghép ảnh &amp; Chỉ đường ghép ngắn nhất</h2>
+          <p class="subtitle">Nhận diện tự động lưới mảnh ghép, khớp hình khuyết/lồi + màu biên CIELAB và tối ưu toàn cục</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill">
+            <input type="checkbox" id="jsProgressiveCheck" />
+            <span>Hiện dần từng bước</span>
+          </label>
+          <label class="setting-pill">
+            <input type="checkbox" id="jsShowLabelsCheck" checked />
+            <span>Hiện nhãn tọa độ</span>
+          </label>
+          <label class="setting-pill">
+            <input type="checkbox" id="jsSeamlessCheck" checked />
+            <span>Ghép khít liền ảnh</span>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="jsDropzone" class="dropzone" tabindex="0" role="button" aria-label="Tải ảnh Jigsaw Shift">
+          <input id="jsFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">🧩</div>
+            <div class="dropzone-text">
+              <strong>Kéo thả ảnh Jigsaw Shift vào đây</strong>, bấm chọn file, hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> dán ảnh
+            </div>
+            <div class="dropzone-hint">Tự nhận diện mọi kích thước lưới (4×4, 6×6, 8×8...) và tìm vị trí ghép chính xác 100% offline</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="jsStatusBanner" class="status-banner hidden"></div>
+
+      <main id="jsWorkspace" class="workspace js-workspace hidden">
+        <!-- Left: Annotated Source Tray Image -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Bản đồ trên ảnh gốc (Tọa độ đích H-C)</h2>
+            <span id="jsDiagBadge" class="badge"></span>
+          </div>
+          <p class="editor-hint">Mỗi mảnh trên khay được gắn nhãn <strong>Hàng-Cột</strong> cần ghép vào (ví dụ <code>1-1</code> là góc trên-trái). Bấm vào bất kỳ mảnh nào để xem đích đến!</p>
+          <div class="canvas-wrap">
+            <canvas id="jsSourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+          <div class="solve-bar">
+            <button id="jsResolveBtn" class="btn btn-primary">⚡ Giải lại (tối ưu sâu hơn)</button>
+            <button id="jsSwapModeBtn" class="btn btn-ghost">⇄ Đổi chỗ thủ công: Tắt</button>
+          </div>
+        </section>
+
+        <!-- Right: Reconstructed Photo & Shortest Step-by-Step Guide -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Ảnh hoàn chỉnh &amp; Hướng dẫn ghép ngắn nhất</h2>
+            <div id="jsSolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="jsPlaybackBar" class="playback-bar hidden">
+            <div class="playback-controls">
+              <button id="jsFirstStepBtn" class="btn btn-sm" title="Bước đầu (Home)">⏮</button>
+              <button id="jsPrevStepBtn" class="btn btn-sm" title="Bước trước (←)">◀ Trước</button>
+              <span id="jsStepCounter" class="step-counter">Bước 1 / 64</span>
+              <button id="jsNextStepBtn" class="btn btn-sm btn-primary" title="Bước tiếp (→)">Tiếp ▶</button>
+              <button id="jsAutoPlayBtn" class="btn btn-sm" title="Tự động chạy">▶ Tự chạy</button>
+            </div>
+            <div id="jsCurrentMoveCallout" class="move-callout"></div>
+          </div>
+
+          <div class="canvas-wrap js-recon-wrap">
+            <canvas id="jsReconCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div id="jsMovesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3 id="jsMovesHeading">Danh sách bước ghép ngắn nhất</h3>
+              <button id="jsCopyMovesBtn" class="btn btn-sm">📋 Sao chép</button>
+            </div>
+            <div id="jsMovesList" class="moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- WATER SORT                                                   -->
+    <!-- ============================================================ -->
+    <section id="view-game2" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Water Sort — Đổ nước tối ưu ngắn nhất</h2>
+          <p class="subtitle">Tự tách màu CIELAB và chạy A* với hàm heuristic nhất quán đảm bảo số bước tối thiểu</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill" title="Số lớp tối đa trong mỗi ống nghiệm">
+            <span>Sức chứa ống:</span>
+            <select id="capacitySelect">
+              <option value="4" selected>4 lớp</option>
+              <option value="5">5 lớp</option>
+              <option value="3">3 lớp</option>
+            </select>
+          </label>
+          <label class="setting-pill" title="Chọn luật chiến thắng">
+            <span>Luật thắng:</span>
+            <select id="goalModeSelect">
+              <option value="full" selected>Gom đủ ống (chuẩn game)</option>
+              <option value="mono">Chỉ cần mỗi ống 1 màu</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Tải ảnh hoặc dán ảnh màn chơi Water Sort">
+          <input id="fileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">🧪</div>
+            <div class="dropzone-text">
+              <strong>Kéo thả ảnh Water Sort vào đây</strong>, bấm để chọn file, hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> dán ảnh
+            </div>
+            <div class="dropzone-hint">Hỗ trợ PNG, JPG, WebP — tự nhận diện số ống, vị trí hàng &amp; màu nước hoàn toàn offline</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="statusBanner" class="status-banner hidden"></div>
+
+      <main id="workspace" class="workspace hidden">
+        <section class="panel image-panel">
+          <div class="panel-header">
+            <h2>1. Ảnh nhận diện &amp; Đánh số ống</h2>
+            <span id="diagBadge" class="badge"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="previewCanvas"></canvas>
+          </div>
+
+          <div class="editor-box">
+            <div class="editor-header">
+              <h3>Chỉnh màu nhanh (nếu ảnh mờ hoặc bị che)</h3>
+              <div class="tube-controls">
+                <button id="addEmptyTubeBtn" class="btn btn-sm">+ Thêm ống trống</button>
+                <button id="removeTubeBtn" class="btn btn-sm btn-ghost">− Xóa ống cuối</button>
+              </div>
+            </div>
+            <p class="editor-hint">Chọn một màu bên dưới rồi bấm vào ô bất kỳ trên ống nghiệm bên phải để sửa. Khi đủ số lượng, bấm <strong>Tìm lời giải ngắn nhất</strong>.</p>
+            <div id="paletteBar" class="palette-bar"></div>
+            <div class="solve-bar">
+              <button id="solveBtn" class="btn btn-primary">⚡ Tìm lời giải ngắn nhất</button>
+              <button id="reanalyzeBtn" class="btn btn-ghost">↻ Quét lại ảnh</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel solver-panel">
+          <div class="panel-header">
+            <h2>2. Bảng mô phỏng &amp; Hướng dẫn từng bước</h2>
+            <div id="solveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="playbackBar" class="playback-bar hidden">
+            <div class="playback-controls">
+              <button id="firstStepBtn" class="btn btn-sm" title="Về trạng thái ban đầu (Home)">⏮</button>
+              <button id="prevStepBtn" class="btn btn-sm" title="Bước trước (Phím ←)">◀ Trước</button>
+              <span id="stepCounter" class="step-counter">Bước 0 / 0</span>
+              <button id="nextStepBtn" class="btn btn-sm btn-primary" title="Bước tiếp (Phím →)">Tiếp ▶</button>
+              <button id="autoPlayBtn" class="btn btn-sm" title="Tự động chạy từng bước">▶ Tự chạy</button>
+            </div>
+            <div id="currentMoveCallout" class="move-callout"></div>
+          </div>
+
+          <div id="tubesBoard" class="tubes-board"></div>
+
+          <div id="movesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Danh sách nước đi tối ưu</h3>
+              <button id="copyMovesBtn" class="btn btn-sm">📋 Sao chép</button>
+            </div>
+            <div id="movesList" class="moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- UNBLOCK MATRIX                                               -->
+    <!-- ============================================================ -->
+    <section id="view-game3" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Unblock Matrix — Trượt khối tối ưu ngắn nhất</h2>
+          <p class="subtitle">Tự nhận diện lưới ma trận, toàn bộ khối dọc/ngang và chạy BFS tìm số bước tối thiểu tuyệt đối</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill" title="Kích thước ma trận ô vuông">
+            <span>Lưới:</span>
+            <select id="ubGridSizeSelect">
+              <option value="6" selected>6 × 6</option>
+              <option value="5">5 × 5</option>
+              <option value="7">7 × 7</option>
+              <option value="8">8 × 8</option>
+            </select>
+          </label>
+          <label class="setting-pill" title="Cách tính 1 bước di chuyển">
+            <span>Cách đếm:</span>
+            <select id="ubCountModeSelect">
+              <option value="slide" selected>Trượt 1 lần = 1 bước (chuẩn game)</option>
+              <option value="step">1 ô = 1 bước</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="ubDropzone" class="dropzone" tabindex="0" role="button" aria-label="Tải ảnh Unblock Matrix">
+          <input id="ubFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">🟥</div>
+            <div class="dropzone-text">
+              <strong>Kéo thả ảnh Unblock Matrix vào đây</strong>, bấm chọn file, hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> dán ảnh
+            </div>
+            <div class="dropzone-hint">Tự nhận diện khối mục tiêu đỏ/cam &amp; tất cả thanh chắn, giải BFS ra chính xác số bước tối ưu</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="ubStatusBanner" class="status-banner hidden"></div>
+
+      <main id="ubWorkspace" class="workspace hidden">
+        <!-- Left: Annotated Source Screenshot -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Ảnh nhận diện &amp; Đánh số khối</h2>
+            <span id="ubDiagBadge" class="badge"></span>
+          </div>
+          <p class="editor-hint">Khối mục tiêu được ký hiệu <strong>T</strong>, các thanh chắn đánh số <strong>1..N</strong> từ trên xuống dưới, trái sang phải.</p>
+          <div class="canvas-wrap">
+            <canvas id="ubSourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+          <div class="solve-bar">
+            <button id="ubSolveBtn" class="btn btn-primary">⚡ Tìm lời giải ngắn nhất</button>
+            <button id="ubEditModeBtn" class="btn btn-ghost">✏️ Chỉnh bàn cờ: Tắt</button>
+            <button id="ubReanalyzeBtn" class="btn btn-ghost">↻ Quét lại</button>
+          </div>
+          <p id="ubEditHint" class="editor-hint hidden" style="margin-top:10px;">
+            Chế độ chỉnh sửa: <strong>Kéo qua các ô trống</strong> trên bàn bên phải để thêm khối mới • <strong>Bấm vào khối</strong> để xóa • <strong>Shift + Bấm</strong> vào khối ngang để đặt làm khối Mục tiêu (T).
+          </p>
+        </section>
+
+        <!-- Right: Interactive Neon Matrix Board & Step Playback -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Mô phỏng ma trận &amp; Hướng dẫn từng bước</h2>
+            <div id="ubSolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="ubPlaybackBar" class="playback-bar hidden">
+            <div class="playback-controls">
+              <button id="ubFirstStepBtn" class="btn btn-sm" title="Về ban đầu (Home)">⏮</button>
+              <button id="ubPrevStepBtn" class="btn btn-sm" title="Bước trước (←)">◀ Trước</button>
+              <span id="ubStepCounter" class="step-counter">Bước 0 / 0</span>
+              <button id="ubNextStepBtn" class="btn btn-sm btn-primary" title="Bước tiếp (→)">Tiếp ▶</button>
+              <button id="ubAutoPlayBtn" class="btn btn-sm" title="Tự động chạy">▶ Tự chạy</button>
+            </div>
+            <div id="ubCurrentMoveCallout" class="move-callout"></div>
+          </div>
+
+          <div class="canvas-wrap ub-board-wrap">
+            <canvas id="ubBoardCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div id="ubMovesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Danh sách bước trượt ngắn nhất</h3>
+              <button id="ubCopyMovesBtn" class="btn btn-sm">📋 Sao chép</button>
+            </div>
+            <div id="ubMovesList" class="moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- LINE 98 (COLOR LINES)                                        -->
+    <!-- ============================================================ -->
+    <section id="view-game4" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Line 98 — Gợi ý nước đi tối ưu nhất cho từng lượt</h2>
+          <p class="subtitle">Tự nhận diện bàn cờ 9×9, bóng lớn &amp; bóng nhỏ sắp mọc, tính toán lookahead 2 lượt để chọn nước đi mạnh nhất</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill">
+            <input type="checkbox" id="l98PreviewNextCheck" />
+            <span>Xem bàn sau nước đi</span>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="l98Dropzone" class="dropzone" tabindex="0" role="button" aria-label="Tải ảnh Line 98">
+          <input id="l98FileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">🔮</div>
+            <div class="dropzone-text">
+              <strong>Kéo thả ảnh Line 98 vào đây</strong>, bấm chọn file, hoặc nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> dán ảnh từng lượt
+            </div>
+            <div class="dropzone-hint">Hỗ trợ cả ảnh cắt sát bàn cờ lẫn ảnh chụp cả thanh điểm (tự bỏ qua chuột &amp; nút Pause)</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="l98StatusBanner" class="status-banner hidden"></div>
+
+      <main id="l98Workspace" class="workspace hidden">
+        <!-- Left: Annotated Screenshot + Quick Ball Editor -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Đường đi đề xuất ngay trên ảnh gốc</h2>
+            <span id="l98DiagBadge" class="badge"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="l98SourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div class="editor-box">
+            <div class="editor-header">
+              <h3>Chỉnh bóng nhanh (nếu bị che khuất)</h3>
+              <div class="tube-controls">
+                <button id="l98BrushSizeBtn" class="btn btn-sm">Loại: Bóng lớn ●</button>
+              </div>
+            </div>
+            <p class="editor-hint">Chọn màu bên dưới rồi bấm vào ô bất kỳ trên bàn cờ bên phải để thêm/sửa, sau đó bấm <strong>Tính nước đi tối ưu</strong>.</p>
+            <div id="l98PaletteBar" class="palette-bar"></div>
+            <div class="solve-bar">
+              <button id="l98SolveBtn" class="btn btn-primary">⚡ Tính nước đi tối ưu</button>
+              <button id="l98ReanalyzeBtn" class="btn btn-ghost">↻ Quét lại ảnh</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Interactive 9x9 Board + Top-5 Ranked Moves -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Bàn cờ 9×9 &amp; Nước đi tối ưu nhất</h2>
+            <div id="l98SolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="l98BestCallout" class="move-callout hidden" style="margin-bottom: 14px;"></div>
+
+          <div class="canvas-wrap l98-board-wrap">
+            <canvas id="l98BoardCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div id="l98MovesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Top nước đi tốt nhất (bấm để xem đường đi)</h3>
+              <button id="l98ApplyMoveBtn" class="btn btn-sm btn-primary">▶ Đi thử nước này</button>
+            </div>
+            <div id="l98MovesList" class="l98-moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
+  </div>
+
+  <!-- Water Sort modules -->
+  <script src="vision.js"></script>
+  <script src="solver.js"></script>
+  <!-- Jigsaw Shift modules -->
+  <script src="jigsaw_vision.js"></script>
+  <script src="jigsaw_solver.js"></script>
+  <!-- Unblock Matrix modules -->
+  <script src="unblock_vision.js"></script>
+  <script src="unblock_solver.js"></script>
+  <!-- Line 98 modules -->
+  <script src="line98_vision.js"></script>
+  <script src="line98_solver.js"></script>
+  <!-- Hub & App controllers -->
+  <script src="app.js"></script>
+  <script src="jigsaw_app.js"></script>
+  <script src="unblock_app.js"></script>
+  <script src="line98_app.js"></script>
+</body>
+</html>

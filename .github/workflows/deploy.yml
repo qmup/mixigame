@@ -1,0 +1,53 @@
+name: Deploy to Vercel (Production)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: vercel-production-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate JavaScript syntax
+        run: |
+          for f in *.js; do
+            echo "Checking $f..."
+            node --check "$f"
+          done
+
+      - name: Check VERCEL_TOKEN secret
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Missing secret VERCEL_TOKEN. Create a token at https://vercel.com/account/tokens and add it to repository secrets."
+            exit 1
+          fi
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@65.11.0
+
+      - name: Pull Vercel environment info
+        run: vercel pull --yes --environment=production
+
+      - name: Build project artifacts
+        run: vercel build --prod
+
+      - name: Deploy prebuilt output to Vercel production
+        run: vercel deploy --prebuilt --prod --yes
