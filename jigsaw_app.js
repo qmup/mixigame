@@ -92,38 +92,48 @@
     reader.readAsDataURL(file);
   }
 
-  async function analyzeAndSolve(trials = 4) {
-    if (!state.img || state.solving) return;
+  async function analyzeAndSolve(trials = 4, srcCanvas = null, isLive = false) {
+    if ((!state.img && !srcCanvas) || state.solving) return false;
     stopAutoPlay();
     state.solving = true;
     state.swapFirst = null;
     els.resolveBtn.disabled = true;
 
-    // Extract ImageData (cap max width at 1600px for crisp speed)
-    const maxDim = 1600;
-    const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
-    const w = Math.max(1, Math.round(state.img.width * scale));
-    const h = Math.max(1, Math.round(state.img.height * scale));
-    const off = document.createElement('canvas');
-    off.width = w; off.height = h;
-    const ctx = off.getContext('2d');
-    ctx.drawImage(state.img, 0, 0, w, h);
-    state.imageData = ctx.getImageData(0, 0, w, h);
+    let w, h, ctx;
+    if (srcCanvas) {
+      state.img = srcCanvas;
+      w = srcCanvas.width;
+      h = srcCanvas.height;
+      ctx = srcCanvas.getContext('2d');
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    } else {
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
+      w = Math.max(1, Math.round(state.img.width * scale));
+      h = Math.max(1, Math.round(state.img.height * scale));
+      const off = document.createElement('canvas');
+      off.width = w; off.height = h;
+      ctx = off.getContext('2d');
+      ctx.drawImage(state.img, 0, 0, w, h);
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    }
 
     els.dropzone.classList.add('compact');
     els.workspace.classList.remove('hidden');
-    showStatus('Đang quét lưới mảnh ghép và hình dạng khuyết/lồi...', 'info');
+    if (!isLive) showStatus('Đang quét lưới mảnh ghép và hình dạng khuyết/lồi...', 'info');
 
     const det = JigsawVision.analyzeJigsawImage(state.imageData);
     state.vision = det;
 
     if (!det.ok) {
-      state.solution = null;
       state.solving = false;
       els.resolveBtn.disabled = false;
-      drawSourceCanvas();
-      showStatus(det.error, 'error');
-      return;
+      if (!isLive) {
+        state.solution = null;
+        drawSourceCanvas();
+        showStatus(det.error, 'error');
+      }
+      return false;
     }
 
     els.diagBadge.textContent = `${det.pieces.length} mảnh · Lưới ${det.R}×${det.C}`;
@@ -134,12 +144,14 @@
     els.resolveBtn.disabled = false;
 
     if (!sol.solved) {
-      state.solution = null;
-      els.playbackBar.classList.add('hidden');
-      els.movesSection.classList.add('hidden');
-      els.solveBadge.classList.add('hidden');
-      showStatus(sol.error || 'Không tìm được cách ghép phù hợp.', 'error');
-      return;
+      if (!isLive) {
+        state.solution = null;
+        els.playbackBar.classList.add('hidden');
+        els.movesSection.classList.add('hidden');
+        els.solveBadge.classList.add('hidden');
+        showStatus(sol.error || 'Không tìm được cách ghép phù hợp.', 'error');
+      }
+      return false;
     }
 
     state.solution = sol;
@@ -167,6 +179,7 @@
 
     renderMovesList();
     updateUI();
+    return true;
   }
 
   // --- Seamless Photo Compositing ---
@@ -556,6 +569,7 @@
 
     drawSourceCanvas();
     drawReconCanvas();
+    if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
   }
 
   // --- Manual Swap Helper (click 2 tiles on reconstructed canvas to swap) ---
@@ -758,4 +772,37 @@
       state.stepIdx = 0; updateUI();
     }
   });
+
+  if (window.PuzzleHub) {
+    window.PuzzleHub.games.game1 = {
+      name: '🧩 Jigsaw Shift',
+      autoContinuous: false, // Solve once on capture; user presses snapshot for next level
+      analyzeFromCanvas: (canvas, opts) => analyzeAndSolve(4, canvas, Boolean(opts && opts.isLive)),
+      getHudSnapshot: () => {
+        const active = getActiveStep();
+        const total = getTotalSteps();
+        let headline = 'Chưa có lời giải';
+        let subline = 'Bấm Chụp khung hình hoặc dán ảnh Jigsaw Shift';
+        if (active) {
+          if (state.solution.minSwaps) {
+            headline = `Đổi (${active.fromR + 1}-${active.fromC + 1}) ⇄ (${active.toR + 1}-${active.toC + 1})`;
+            subline = `Lượt đổi ${state.stepIdx + 1} / ${total}`;
+          } else {
+            headline = `Khay H${active.trayR + 1}-C${active.trayC + 1} → Ô ${active.targetR + 1}-${active.targetC + 1}`;
+            subline = `Bước ${active.step} / ${total} (${state.solution.R}×${state.solution.C})`;
+          }
+        }
+        return {
+          title: '🧩 Jigsaw Shift',
+          headline,
+          subline,
+          canvasEl: els.sourceCanvas,
+          canStep: total > 0,
+          stepText: total > 0 ? `${state.stepIdx + 1}/${total}` : '',
+          prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updateUI(); } },
+          nextStep: () => { stopAutoPlay(); if (state.stepIdx < total - 1) { state.stepIdx++; updateUI(); } }
+        };
+      }
+    };
+  }
 })();

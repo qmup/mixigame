@@ -34,6 +34,42 @@
       </nav>
     </header>
 
+    <!-- Live Screen Capture & Always-On-Top Floating HUD Toolbar -->
+    <section class="live-bar">
+      <div class="live-bar-controls">
+        <button id="liveToggleBtn" class="btn btn-primary btn-sm">📺 Bật Live Capture</button>
+        <button id="livePipBtn" class="btn btn-sm" title="Mở cửa sổ gợi ý nổi luôn hiển thị đè lên trên game (Always-on-Top)">📌 Ghim cửa sổ nổi</button>
+        <button id="liveSnapBtn" class="btn btn-sm" disabled title="Chụp và giải ngay khung hình hiện tại">📸 Quét ngay</button>
+        <button id="livePauseBtn" class="btn btn-sm btn-ghost" disabled>⏸ Tạm dừng quét</button>
+        <button id="liveCropBtn" class="btn btn-sm btn-ghost" disabled title="Khoanh vùng riêng khung game nếu bạn chia sẻ cả màn hình lớn">✂️ Cắt vùng game</button>
+        <label class="setting-pill live-interval-pill" title="Tốc độ kiểm tra khung hình mới">
+          <span>Tốc độ:</span>
+          <select id="liveIntervalSelect">
+            <option value="350">Nhanh (0.35s)</option>
+            <option value="450" selected>Cân bằng (0.45s)</option>
+            <option value="850">Nhẹ (0.85s)</option>
+          </select>
+        </label>
+      </div>
+      <div id="liveStatusPill" class="live-status-pill live-idle">
+        Live Capture đang tắt · Bấm "Bật Live Capture" để chọn tab/cửa sổ game và nhận gợi ý tự động từng lượt
+      </div>
+    </section>
+
+    <!-- Optional ROI Crop Modal Panel -->
+    <section id="liveCropPanel" class="panel live-crop-panel hidden">
+      <div class="panel-header">
+        <h2>✂️ Kéo chuột khoanh vùng khung game trên luồng trực tiếp</h2>
+        <div class="tube-controls">
+          <button id="liveCropResetBtn" class="btn btn-sm btn-ghost">↺ Toàn khung</button>
+          <button id="liveCropDoneBtn" class="btn btn-sm btn-primary">✓ Xong &amp; Quét ngay</button>
+        </div>
+      </div>
+      <div class="canvas-wrap" style="max-width:720px;margin:0 auto;">
+        <canvas id="liveCropCanvas" class="interactive-canvas"></canvas>
+      </div>
+    </section>
+
     <!-- ============================================================ -->
     <!-- JIGSAW SHIFT                                                 -->
     <!-- ============================================================ -->
@@ -423,5 +459,6 @@
   <script src="jigsaw_app.js"></script>
   <script src="unblock_app.js"></script>
   <script src="line98_app.js"></script>
+  <script src="live_capture.js"></script>
 </body>
 </html>

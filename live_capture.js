@@ -1,0 +1,673 @@
+/**
+ * live_capture.js - Continuous Live Screen Capture + ROI Cropper + Always-On-Top Floating PiP HUD
+ * Uses standard browser getDisplayMedia() + Frame Stability Detection + Document PiP / Video PiP fallback.
+ * Works across all 4 games in PuzzleHub with zero extension installation required.
+ */
+
+(function () {
+  'use strict';
+
+  const els = {
+    toggleBtn: document.getElementById('liveToggleBtn'),
+    pipBtn: document.getElementById('livePipBtn'),
+    snapBtn: document.getElementById('liveSnapBtn'),
+    pauseBtn: document.getElementById('livePauseBtn'),
+    cropBtn: document.getElementById('liveCropBtn'),
+    intervalSelect: document.getElementById('liveIntervalSelect'),
+    statusPill: document.getElementById('liveStatusPill'),
+    cropPanel: document.getElementById('liveCropPanel'),
+    cropCanvas: document.getElementById('liveCropCanvas'),
+    cropResetBtn: document.getElementById('liveCropResetBtn'),
+    cropDoneBtn: document.getElementById('liveCropDoneBtn')
+  };
+
+  const state = {
+    stream: null,
+    video: null,
+    timer: null,
+    paused: false,
+    busy: false,
+    intervalMs: 450,
+    prevSig: null,
+    lastSolvedSig: null,
+    stableHits: 0,
+    autoPausedOnce: false,
+    roi: null, // { x, y, w, h } normalized 0..1
+    cropOpen: false,
+    cropDragging: false,
+    cropStart: null,
+    cropCur: null,
+    cropPreviewTimer: null,
+    // Floating PiP HUD state
+    docPipWin: null,
+    docPipRefs: null,
+    videoPipCanvas: null,
+    videoPipEl: null
+  };
+
+  // Offscreen canvases for frame extraction & 48x48 perceptual stability signature
+  const frameCanvas = document.createElement('canvas');
+  const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+  const sigCanvas = document.createElement('canvas');
+  sigCanvas.width = 48;
+  sigCanvas.height = 48;
+  const sigCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+
+  function getActiveGameObj() {
+    if (!window.PuzzleHub || !window.PuzzleHub.games) return null;
+    return window.PuzzleHub.games[window.PuzzleHub.activeGame] || null;
+  }
+
+  function setStatus(text, mode = 'idle') {
+    if (!els.statusPill) return;
+    els.statusPill.textContent = text;
+    els.statusPill.className = `live-status-pill live-${mode}`;
+    refreshHud();
+  }
+
+  // --- Perceptual Frame Signature (48x48 grayscale L1 diff) ---
+
+  function computeSignature(srcCanvas) {
+    sigCtx.drawImage(srcCanvas, 0, 0, 48, 48);
+    const d = sigCtx.getImageData(0, 0, 48, 48).data;
+    const out = new Uint8Array(48 * 48);
+    for (let i = 0, j = 0; i < out.length; i++, j += 4) {
+      out[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+    }
+    return out;
+  }
+
+  function sigDiff(a, b) {
+    if (!a || !b || a.length !== b.length) return 255;
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      sum += Math.abs(a[i] - b[i]);
+    }
+    return sum / a.length;
+  }
+
+  // --- Capture Current Frame (with optional ROI crop) ---
+
+  function grabCurrentFrame() {
+    if (!state.video || state.video.readyState < 2 || !state.video.videoWidth) return null;
+    const vw = state.video.videoWidth;
+    const vh = state.video.videoHeight;
+
+    const rx = state.roi ? Math.round(state.roi.x * vw) : 0;
+    const ry = state.roi ? Math.round(state.roi.y * vh) : 0;
+    const rw = state.roi ? Math.max(40, Math.round(state.roi.w * vw)) : vw;
+    const rh = state.roi ? Math.max(40, Math.round(state.roi.h * vh)) : vh;
+
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(rw, rh));
+    const dw = Math.max(1, Math.round(rw * scale));
+    const dh = Math.max(1, Math.round(rh * scale));
+
+    frameCanvas.width = dw;
+    frameCanvas.height = dh;
+    frameCtx.drawImage(state.video, rx, ry, rw, rh, 0, 0, dw, dh);
+    return frameCanvas;
+  }
+
+  // --- Start / Stop Screen Capture ---
+
+  async function startCapture() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setStatus('Trình duyệt không hỗ trợ Live Capture (hãy dùng Chrome/Edge trên HTTPS).', 'error');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          cursor: 'never',
+          frameRate: { ideal: 8, max: 15 }
+        },
+        audio: false
+      });
+
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      video.playsInline = true;
+      await video.play();
+
+      state.stream = stream;
+      state.video = video;
+      state.paused = false;
+      state.prevSig = null;
+      state.lastSolvedSig = null;
+      state.stableHits = 0;
+      state.autoPausedOnce = false;
+
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.addEventListener('ended', () => stopCapture());
+      }
+
+      updateToolbarUI();
+      setStatus('🔴 Đang theo dõi màn hình · Chờ khung ổn định...', 'active');
+      restartPollTimer();
+      // Immediate first check after 300ms
+      setTimeout(() => tick(true), 300);
+    } catch (err) {
+      if (err && err.name === 'NotAllowedError') {
+        setStatus('Đã hủy chọn cửa sổ chia sẻ màn hình.', 'idle');
+      } else {
+        setStatus(`Không thể bật Live Capture: ${err ? err.message : 'Lỗi không rõ'}`, 'error');
+      }
+    }
+  }
+
+  function stopCapture() {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+    stopCropPreview();
+    if (state.stream) {
+      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+    }
+    if (state.video) {
+      state.video.srcObject = null;
+      state.video = null;
+    }
+    state.prevSig = null;
+    state.lastSolvedSig = null;
+    state.paused = false;
+    state.autoPausedOnce = false;
+    updateToolbarUI();
+    setStatus('Live Capture đang tắt · Bấm "Bật Live Capture" để theo dõi cửa sổ game tự động', 'idle');
+  }
+
+  function restartPollTimer() {
+    if (state.timer) clearInterval(state.timer);
+    if (!state.stream) return;
+    state.timer = setInterval(() => tick(false), state.intervalMs);
+  }
+
+  async function tick(forceSnap = false) {
+    if (!state.stream || state.busy) return;
+    if (!forceSnap && (state.paused || state.autoPausedOnce)) return;
+
+    const game = getActiveGameObj();
+    if (!game || typeof game.analyzeFromCanvas !== 'function') return;
+
+    const canvas = grabCurrentFrame();
+    if (!canvas) return;
+
+    const sig = computeSignature(canvas);
+
+    if (!forceSnap) {
+      const motion = sigDiff(sig, state.prevSig);
+      state.prevSig = sig;
+
+      // Wait until animation settles (motion <= 2.1)
+      if (motion > 2.1) {
+        state.stableHits = 0;
+        setStatus('⏳ Đang chờ hiệu ứng game dừng hẳn...', 'active');
+        return;
+      }
+      state.stableHits++;
+
+      // Skip if board hasn't changed meaningfully since last solve
+      if (state.lastSolvedSig && sigDiff(sig, state.lastSolvedSig) <= 2.3) {
+        return;
+      }
+      // Require 1 stable confirmation tick (unless first capture)
+      if (state.lastSolvedSig && state.stableHits < 1) {
+        return;
+      }
+    } else {
+      state.prevSig = sig;
+    }
+
+    state.busy = true;
+    setStatus(`⚡ Đang phân tích ${game.name}...`, 'active');
+    try {
+      const ok = await game.analyzeFromCanvas(canvas, { isLive: !forceSnap });
+      if (ok) {
+        state.lastSolvedSig = sig;
+        if (!game.autoContinuous && !forceSnap) {
+          state.autoPausedOnce = true;
+          setStatus(`✓ Đã giải xong ${game.name} · Bấm "📸 Quét ngay" khi sang màn mới`, 'success');
+        } else {
+          setStatus(`🟢 Live · Đã cập nhật nước đi tối ưu (${new Date().toLocaleTimeString('vi-VN')})`, 'success');
+        }
+        refreshHud();
+      } else if (forceSnap) {
+        setStatus('⚠️ Không nhận diện được bàn cờ trong khung vừa chụp (thử dùng "✂️ Cắt vùng game")', 'warning');
+      } else {
+        setStatus('🔴 Đang theo dõi màn hình · Chờ bàn cờ hợp lệ...', 'active');
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  // --- ROI Region Cropper ---
+
+  function startCropPreview() {
+    if (!state.stream || !els.cropPanel) return;
+    state.cropOpen = true;
+    els.cropPanel.classList.remove('hidden');
+    if (state.cropPreviewTimer) clearInterval(state.cropPreviewTimer);
+    const draw = () => {
+      if (!state.video || state.video.readyState < 2) return;
+      const vw = state.video.videoWidth, vh = state.video.videoHeight;
+      const maxW = 720;
+      const sc = Math.min(1, maxW / vw);
+      const cw = Math.round(vw * sc), ch = Math.round(vh * sc);
+      els.cropCanvas.width = cw;
+      els.cropCanvas.height = ch;
+      const ctx = els.cropCanvas.getContext('2d');
+      ctx.drawImage(state.video, 0, 0, cw, ch);
+
+      let rect = state.roi;
+      if (state.cropDragging && state.cropStart && state.cropCur) {
+        const x0 = Math.min(state.cropStart.x, state.cropCur.x);
+        const y0 = Math.min(state.cropStart.y, state.cropCur.y);
+        const x1 = Math.max(state.cropStart.x, state.cropCur.x);
+        const y1 = Math.max(state.cropStart.y, state.cropCur.y);
+        rect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      }
+
+      if (rect && rect.w > 0.02 && rect.h > 0.02) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+        ctx.fillRect(0, 0, cw, ch);
+        const rx = rect.x * cw, ry = rect.y * ch, rw = rect.w * cw, rh = rect.h * ch;
+        ctx.drawImage(state.video, rect.x * vw, rect.y * vh, rect.w * vw, rect.h * vh, rx, ry, rw, rh);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+    };
+    draw();
+    state.cropPreviewTimer = setInterval(draw, 140);
+  }
+
+  function stopCropPreview() {
+    state.cropOpen = false;
+    state.cropDragging = false;
+    if (state.cropPreviewTimer) {
+      clearInterval(state.cropPreviewTimer);
+      state.cropPreviewTimer = null;
+    }
+    if (els.cropPanel) els.cropPanel.classList.add('hidden');
+  }
+
+  function normMousePos(canvas, e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
+    };
+  }
+
+  if (els.cropCanvas) {
+    els.cropCanvas.addEventListener('mousedown', (e) => {
+      state.cropDragging = true;
+      state.cropStart = normMousePos(els.cropCanvas, e);
+      state.cropCur = state.cropStart;
+    });
+    els.cropCanvas.addEventListener('mousemove', (e) => {
+      if (!state.cropDragging) return;
+      state.cropCur = normMousePos(els.cropCanvas, e);
+    });
+    window.addEventListener('mouseup', () => {
+      if (!state.cropDragging) return;
+      state.cropDragging = false;
+      if (state.cropStart && state.cropCur) {
+        const x0 = Math.min(state.cropStart.x, state.cropCur.x);
+        const y0 = Math.min(state.cropStart.y, state.cropCur.y);
+        const w = Math.abs(state.cropCur.x - state.cropStart.x);
+        const h = Math.abs(state.cropCur.y - state.cropStart.y);
+        if (w > 0.08 && h > 0.08) {
+          state.roi = { x: x0, y: y0, w, h };
+          state.lastSolvedSig = null;
+          state.autoPausedOnce = false;
+        }
+      }
+    });
+  }
+
+  // --- Always-On-Top Floating Picture-in-Picture HUD ---
+
+  async function toggleFloatingHud() {
+    // Close if already open
+    if (state.docPipWin && !state.docPipWin.closed) {
+      state.docPipWin.close();
+      state.docPipWin = null;
+      state.docPipRefs = null;
+      updateToolbarUI();
+      return;
+    }
+    if (document.pictureInPictureElement) {
+      try { await document.exitPictureInPicture(); } catch (_) {}
+      updateToolbarUI();
+      return;
+    }
+
+    // Prefer Document Picture-in-Picture (Chrome/Edge 116+) for real interactive Always-On-Top HUD!
+    if ('documentPictureInPicture' in window) {
+      try {
+        const pipWin = await window.documentPictureInPicture.requestWindow({
+          width: 390,
+          height: 500
+        });
+        setupDocumentPipWindow(pipWin);
+        return;
+      } catch (err) {
+        // Fallback cleanly to video PiP below
+      }
+    }
+
+    // Universal fallback: Canvas captureStream -> video.requestPictureInPicture() (Safari & older Chrome)
+    await openVideoPipFallback();
+  }
+
+  function setupDocumentPipWindow(pipWin) {
+    state.docPipWin = pipWin;
+    const doc = pipWin.document;
+    doc.title = 'Puzzle Bot — Gợi ý nổi';
+
+    const style = doc.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #071923; color: #eaf6ff; padding: 10px;
+        display: flex; flex-direction: column; gap: 8px; height: 100vh; overflow: hidden;
+      }
+      .top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .title { font-weight: 700; font-size: 0.92rem; color: #7dd3fc; }
+      .pill { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(34,211,238,0.16); color: #67e8f9; border: 1px solid rgba(34,211,238,0.35); }
+      .pill.live { background: rgba(34,197,94,0.18); color: #86efac; border-color: rgba(34,197,94,0.45); }
+      .callout {
+        background: rgba(16, 45, 62, 0.9); border: 1.5px solid #22d3ee; border-radius: 10px;
+        padding: 8px 10px; text-align: center;
+      }
+      .headline { font-size: 1.02rem; font-weight: 800; color: #ffffff; }
+      .subline { font-size: 0.78rem; color: #9ec5db; margin-top: 3px; }
+      .stage {
+        flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+        background: #06141d; border: 1px solid rgba(125,211,252,0.2); border-radius: 10px; overflow: hidden; padding: 4px;
+      }
+      canvas { max-width: 100%; max-height: 100%; object-fit: contain; display: block; border-radius: 6px; }
+      .controls { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+      button {
+        background: #0f2c3d; color: #eaf6ff; border: 1px solid rgba(125,211,252,0.35);
+        border-radius: 7px; padding: 5px 10px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+      }
+      button:hover { background: #164159; border-color: #22d3ee; }
+      button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+      .step { font-size: 0.8rem; font-weight: 700; color: #22d3ee; min-width: 48px; text-align: center; }
+    `;
+    doc.head.appendChild(style);
+
+    doc.body.innerHTML = `
+      <div class="top">
+        <span class="title" id="pipTitle">Puzzle Bot</span>
+        <span class="pill" id="pipBadge">Ghim nổi</span>
+      </div>
+      <div class="callout">
+        <div class="headline" id="pipHeadline">Đang chờ dữ liệu...</div>
+        <div class="subline" id="pipSubline">Hãy bật Live Capture hoặc dán ảnh</div>
+      </div>
+      <div class="stage"><canvas id="pipCanvas"></canvas></div>
+      <div class="controls">
+        <button id="pipPrev">◀ Trước</button>
+        <span class="step" id="pipStep"></span>
+        <button id="pipNext" class="primary">Tiếp ▶</button>
+        <button id="pipSnap">📸 Quét</button>
+      </div>
+    `;
+
+    state.docPipRefs = {
+      title: doc.getElementById('pipTitle'),
+      badge: doc.getElementById('pipBadge'),
+      headline: doc.getElementById('pipHeadline'),
+      subline: doc.getElementById('pipSubline'),
+      canvas: doc.getElementById('pipCanvas'),
+      prev: doc.getElementById('pipPrev'),
+      next: doc.getElementById('pipNext'),
+      step: doc.getElementById('pipStep'),
+      snap: doc.getElementById('pipSnap')
+    };
+
+    state.docPipRefs.prev.addEventListener('click', () => {
+      const g = getActiveGameObj();
+      const s = g && g.getHudSnapshot();
+      if (s && s.prevStep) s.prevStep();
+    });
+    state.docPipRefs.next.addEventListener('click', () => {
+      const g = getActiveGameObj();
+      const s = g && g.getHudSnapshot();
+      if (s && s.nextStep) s.nextStep();
+    });
+    state.docPipRefs.snap.addEventListener('click', () => {
+      if (state.stream) {
+        state.autoPausedOnce = false;
+        tick(true);
+      }
+    });
+
+    pipWin.addEventListener('pagehide', () => {
+      state.docPipWin = null;
+      state.docPipRefs = null;
+      updateToolbarUI();
+    });
+
+    updateToolbarUI();
+    refreshHud();
+  }
+
+  async function openVideoPipFallback() {
+    if (!document.pictureInPictureEnabled) {
+      setStatus('Trình duyệt không hỗ trợ cửa sổ nổi Picture-in-Picture.', 'warning');
+      return;
+    }
+    try {
+      if (!state.videoPipCanvas) {
+        state.videoPipCanvas = document.createElement('canvas');
+        state.videoPipCanvas.width = 540;
+        state.videoPipCanvas.height = 660;
+      }
+      renderVideoPipCanvas();
+      if (!state.videoPipEl) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.playsInline = true;
+        v.style.position = 'fixed';
+        v.style.width = '1px';
+        v.style.height = '1px';
+        v.style.opacity = '0';
+        v.style.pointerEvents = 'none';
+        document.body.appendChild(v);
+        v.srcObject = state.videoPipCanvas.captureStream(5);
+        v.addEventListener('leavepictureinpicture', () => updateToolbarUI());
+        state.videoPipEl = v;
+      }
+      await state.videoPipEl.play();
+      await state.videoPipEl.requestPictureInPicture();
+      updateToolbarUI();
+      refreshHud();
+    } catch (err) {
+      setStatus(`Không thể mở cửa sổ nổi: ${err ? err.message : 'Trình duyệt chặn PiP'}`, 'warning');
+    }
+  }
+
+  function renderVideoPipCanvas() {
+    const c = state.videoPipCanvas;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.fillStyle = '#071923';
+    ctx.fillRect(0, 0, W, H);
+
+    const g = getActiveGameObj();
+    const snap = g && g.getHudSnapshot ? g.getHudSnapshot() : null;
+    const title = snap ? snap.title : 'Puzzle Bot';
+    const headline = snap ? snap.headline : 'Chưa có dữ liệu';
+    const subline = snap ? snap.subline : '';
+
+    // Header banner
+    ctx.fillStyle = '#102d3e';
+    ctx.fillRect(14, 14, W - 28, 108);
+    ctx.strokeStyle = '#22d3ee';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(14, 14, W - 28, 108);
+
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(title + (state.stream ? ' · LIVE' : ''), 28, 42);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 22px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(headline.slice(0, 38), 28, 76);
+
+    ctx.fillStyle = '#9ec5db';
+    ctx.font = '500 15px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(subline.slice(0, 56), 28, 104);
+
+    // Mirror board canvas
+    if (snap && snap.canvasEl && snap.canvasEl.width > 0 && snap.canvasEl.height > 0) {
+      const boxX = 14, boxY = 136, boxW = W - 28, boxH = H - 150;
+      const sc = Math.min(boxW / snap.canvasEl.width, boxH / snap.canvasEl.height);
+      const dw = Math.round(snap.canvasEl.width * sc);
+      const dh = Math.round(snap.canvasEl.height * sc);
+      const dx = Math.round(boxX + (boxW - dw) / 2);
+      const dy = Math.round(boxY + (boxH - dh) / 2);
+      ctx.drawImage(snap.canvasEl, dx, dy, dw, dh);
+    }
+  }
+
+  function refreshHud() {
+    const g = getActiveGameObj();
+    const snap = g && g.getHudSnapshot ? g.getHudSnapshot() : null;
+
+    if (state.docPipWin && !state.docPipWin.closed && state.docPipRefs) {
+      const r = state.docPipRefs;
+      r.title.textContent = snap ? snap.title : 'Puzzle Bot';
+      r.badge.textContent = state.stream ? (state.paused ? '⏸ Tạm dừng' : '🔴 LIVE') : '📌 Đã ghim';
+      r.badge.className = 'pill' + (state.stream && !state.paused ? ' live' : '');
+      r.headline.textContent = snap ? snap.headline : 'Đang chờ dữ liệu...';
+      r.subline.textContent = snap ? snap.subline : '';
+      r.prev.style.display = snap && snap.canStep ? '' : 'none';
+      r.next.style.display = snap && snap.canStep ? '' : 'none';
+      r.step.style.display = snap && snap.canStep ? '' : 'none';
+      r.step.textContent = snap ? snap.stepText : '';
+      r.snap.style.display = state.stream ? '' : 'none';
+
+      if (snap && snap.canvasEl && snap.canvasEl.width > 0 && snap.canvasEl.height > 0) {
+        r.canvas.width = snap.canvasEl.width;
+        r.canvas.height = snap.canvasEl.height;
+        r.canvas.getContext('2d').drawImage(snap.canvasEl, 0, 0);
+      }
+    }
+
+    if (document.pictureInPictureElement && state.videoPipCanvas) {
+      renderVideoPipCanvas();
+    }
+  }
+
+  // --- Toolbar UI State ---
+
+  function updateToolbarUI() {
+    const running = Boolean(state.stream);
+    const pipOpen = Boolean((state.docPipWin && !state.docPipWin.closed) || document.pictureInPictureElement);
+
+    if (els.toggleBtn) {
+      els.toggleBtn.textContent = running ? '⏹ Dừng Capture' : '📺 Bật Live Capture';
+      els.toggleBtn.classList.toggle('btn-danger-active', running);
+      els.toggleBtn.classList.toggle('btn-primary', !running);
+    }
+    if (els.pipBtn) {
+      els.pipBtn.textContent = pipOpen ? '✕ Đóng cửa sổ nổi' : '📌 Ghim cửa sổ nổi';
+      els.pipBtn.classList.toggle('btn-warning-active', pipOpen);
+    }
+    if (els.snapBtn) els.snapBtn.disabled = !running;
+    if (els.pauseBtn) {
+      els.pauseBtn.disabled = !running;
+      els.pauseBtn.textContent = state.paused ? '▶ Tiếp tục quét' : '⏸ Tạm dừng quét';
+    }
+    if (els.cropBtn) els.cropBtn.disabled = !running;
+  }
+
+  // --- Event Wiring ---
+
+  if (els.toggleBtn) {
+    els.toggleBtn.addEventListener('click', () => {
+      if (state.stream) stopCapture();
+      else startCapture();
+    });
+  }
+  if (els.pipBtn) {
+    els.pipBtn.addEventListener('click', () => toggleFloatingHud());
+  }
+  if (els.snapBtn) {
+    els.snapBtn.addEventListener('click', () => {
+      state.autoPausedOnce = false;
+      tick(true);
+    });
+  }
+  if (els.pauseBtn) {
+    els.pauseBtn.addEventListener('click', () => {
+      state.paused = !state.paused;
+      if (!state.paused) state.autoPausedOnce = false;
+      updateToolbarUI();
+      setStatus(state.paused ? '⏸ Đã tạm dừng tự động quét' : '🔴 Đang theo dõi màn hình...', state.paused ? 'warning' : 'active');
+    });
+  }
+  if (els.cropBtn) {
+    els.cropBtn.addEventListener('click', () => {
+      if (state.cropOpen) stopCropPreview();
+      else startCropPreview();
+    });
+  }
+  if (els.cropResetBtn) {
+    els.cropResetBtn.addEventListener('click', () => {
+      state.roi = null;
+      state.lastSolvedSig = null;
+      state.autoPausedOnce = false;
+    });
+  }
+  if (els.cropDoneBtn) {
+    els.cropDoneBtn.addEventListener('click', () => {
+      stopCropPreview();
+      if (state.stream) {
+        state.autoPausedOnce = false;
+        tick(true);
+      }
+    });
+  }
+  if (els.intervalSelect) {
+    els.intervalSelect.addEventListener('change', () => {
+      state.intervalMs = parseInt(els.intervalSelect.value, 10) || 450;
+      restartPollTimer();
+    });
+  }
+
+  // Reset solved signature & refresh floating HUD when user switches game tabs
+  if (window.PuzzleHub) {
+    window.PuzzleHub.listeners.push(() => {
+      state.lastSolvedSig = null;
+      state.autoPausedOnce = false;
+      refreshHud();
+      if (state.stream && !state.paused) {
+        setTimeout(() => tick(false), 180);
+      }
+    });
+  }
+
+  window.LiveCapture = {
+    refreshHud,
+    startCapture,
+    stopCapture,
+    toggleFloatingHud
+  };
+
+  updateToolbarUI();
+})();

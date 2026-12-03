@@ -4,9 +4,17 @@
   // --- Multi-Game Hub Tab Controller ---
   const hub = {
     activeGame: 'game1',
-    listeners: []
+    listeners: [],
+    games: {}
   };
   window.PuzzleHub = hub;
+
+  function notifyHudUpdate() {
+    if (window.LiveCapture && typeof window.LiveCapture.refreshHud === 'function') {
+      window.LiveCapture.refreshHud();
+    }
+  }
+  hub.notifyHudUpdate = notifyHudUpdate;
 
   function setActiveGame(gameId) {
     hub.activeGame = gameId;
@@ -111,19 +119,23 @@
 
   function analyzeLoadedImage() {
     if (!state.img) return;
-    stopAutoPlay();
-
-    // Extract full-res ImageData via offscreen canvas (capped at 1600px max dim for speed)
     const maxDim = 1600;
     const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
     const w = Math.max(1, Math.round(state.img.width * scale));
     const h = Math.max(1, Math.round(state.img.height * scale));
-
     const off = document.createElement('canvas');
     off.width = w;
     off.height = h;
-    const ctx = off.getContext('2d');
-    ctx.drawImage(state.img, 0, 0, w, h);
+    off.getContext('2d').drawImage(state.img, 0, 0, w, h);
+    analyzeFromCanvas(off, false);
+  }
+
+  function analyzeFromCanvas(srcCanvas, isLive = false) {
+    stopAutoPlay();
+    state.img = srcCanvas;
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const ctx = srcCanvas.getContext('2d');
     state.imageData = ctx.getImageData(0, 0, w, h);
 
     state.capacity = parseInt(els.capacitySelect.value, 10) || 4;
@@ -133,9 +145,16 @@
     els.workspace.classList.remove('hidden');
 
     if (!res.ok) {
-      drawPreviewCanvas([]);
-      showStatus(res.error, 'error');
-      return;
+      if (!isLive) {
+        drawPreviewCanvas([]);
+        showStatus(res.error, 'error');
+      }
+      return false;
+    }
+
+    // In live mode, ignore mid-animation frames where color counts are incomplete
+    if (isLive && res.warnings.length > 0) {
+      return false;
     }
 
     state.boxes = res.boxes;
@@ -158,9 +177,12 @@
       els.playbackBar.classList.add('hidden');
       els.movesSection.classList.add('hidden');
       els.solveBadge.classList.add('hidden');
+      hub.notifyHudUpdate();
+      return false;
     } else {
       hideStatus();
       runSolver();
+      return true;
     }
   }
 
@@ -549,6 +571,7 @@
 
     renderBoard();
     drawPreviewCanvas(state.boxes);
+    hub.notifyHudUpdate();
   }
 
   // --- Event Listeners ---
@@ -630,6 +653,7 @@
     renderPalette();
     renderBoard();
     drawPreviewCanvas(state.boxes);
+    hub.notifyHudUpdate();
   });
 
   els.solveBtn.addEventListener('click', () => runSolver());
@@ -719,4 +743,38 @@
       updatePlaybackUI();
     }
   });
+
+  // Register Water Sort with PuzzleHub for Live Capture & Floating PiP HUD
+  hub.games.game2 = {
+    name: '🧪 Water Sort',
+    autoContinuous: true,
+    analyzeFromCanvas: (canvas, opts) => analyzeFromCanvas(canvas, Boolean(opts && opts.isLive)),
+    getHudSnapshot: () => {
+      const mv = getActiveMove();
+      const total = state.solution ? state.solution.moves.length : 0;
+      let headline = 'Chưa có lời giải';
+      let subline = 'Hãy bật Live Capture hoặc dán ảnh Water Sort';
+      if (mv) {
+        const col = getColorInfo(mv.color);
+        headline = `Ống ${mv.from + 1} → Ống ${mv.to + 1} (${mv.amount}× ${col.name})`;
+        subline = `Bước ${state.stepIdx + 1} / ${total} · Tối ưu ngắn nhất`;
+      } else if (state.solution && total > 0) {
+        headline = `🎉 Hoàn thành sau ${total} bước!`;
+        subline = 'Tất cả các ống đã gom đủ 1 màu';
+      } else if (state.solution && total === 0) {
+        headline = '🎉 Đã giải xong!';
+        subline = 'Các ống đã đồng màu';
+      }
+      return {
+        title: '🧪 Water Sort',
+        headline,
+        subline,
+        canvasEl: els.previewCanvas,
+        canStep: total > 0,
+        stepText: total > 0 ? `${Math.min(state.stepIdx, total)}/${total}` : '',
+        prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updatePlaybackUI(); } },
+        nextStep: () => { stopAutoPlay(); if (state.solution && state.stepIdx < total) { state.stepIdx++; updatePlaybackUI(); } }
+      };
+    }
+  };
 })();

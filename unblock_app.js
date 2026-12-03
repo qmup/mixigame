@@ -101,23 +101,37 @@
     reader.readAsDataURL(file);
   }
 
-  function analyzeImageAndSolve() {
-    if (!state.img) return;
+  function analyzeImageAndSolve(srcCanvas = null, isLive = false) {
+    if (!state.img && !srcCanvas) return false;
     stopAutoPlay();
 
-    const maxDim = 1200;
-    const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
-    const w = Math.max(1, Math.round(state.img.width * scale));
-    const h = Math.max(1, Math.round(state.img.height * scale));
-    const off = document.createElement('canvas');
-    off.width = w; off.height = h;
-    off.getContext('2d').drawImage(state.img, 0, 0, w, h);
-    state.imageData = off.getContext('2d').getImageData(0, 0, w, h);
+    let w, h, ctx;
+    if (srcCanvas) {
+      state.img = srcCanvas;
+      w = srcCanvas.width;
+      h = srcCanvas.height;
+      ctx = srcCanvas.getContext('2d');
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    } else {
+      const maxDim = 1200;
+      const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
+      w = Math.max(1, Math.round(state.img.width * scale));
+      h = Math.max(1, Math.round(state.img.height * scale));
+      const off = document.createElement('canvas');
+      off.width = w; off.height = h;
+      ctx = off.getContext('2d');
+      ctx.drawImage(state.img, 0, 0, w, h);
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    }
 
     state.gridSize = parseInt(els.gridSizeSelect.value, 10) || 6;
     state.countMode = els.countModeSelect.value || 'slide';
 
     const det = UnblockVision.analyzeUnblockImage(state.imageData, { gridSize: state.gridSize });
+    if (isLive && (!det.ok || det.warnings.length > 0)) {
+      return false;
+    }
+
     state.vision = det;
     state.baseBlocks = det.blocks.map((b) => ({ ...b }));
     state.solution = null;
@@ -135,10 +149,12 @@
       els.solveBadge.classList.add('hidden');
       drawSourceCanvas();
       drawBoardCanvas();
-      return;
+      if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
+      return false;
     }
 
     runSolver();
+    return Boolean(state.solution && state.solution.solved);
   }
 
   // --- Solving ---
@@ -478,6 +494,7 @@
 
     drawSourceCanvas();
     drawBoardCanvas();
+    if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
   }
 
   // --- Manual Edit Interactions on Board Canvas ---
@@ -579,6 +596,7 @@
     }
     drawSourceCanvas();
     drawBoardCanvas();
+    if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
   });
 
   // --- Event Listeners ---
@@ -697,4 +715,36 @@
       state.stepIdx = 0; updateUI();
     }
   });
+
+  if (window.PuzzleHub) {
+    window.PuzzleHub.games.game3 = {
+      name: '🟥 Unblock Matrix',
+      autoContinuous: true,
+      analyzeFromCanvas: (canvas, opts) => analyzeImageAndSolve(canvas, Boolean(opts && opts.isLive)),
+      getHudSnapshot: () => {
+        const mv = getActiveMove();
+        const total = state.solution ? state.solution.moves.length : 0;
+        let headline = 'Chưa có lời giải';
+        let subline = 'Hãy bật Live Capture hoặc dán ảnh Unblock Matrix';
+        if (mv) {
+          const b = state.baseBlocks[mv.blockIdx];
+          headline = `Khối ${mv.blockLabel} (${b.colorName}) ${mv.dirArrow} ${mv.dirText} ${mv.distance} ô`;
+          subline = `Bước ${mv.step} / ${total} · Tối ưu ngắn nhất`;
+        } else if (state.solution) {
+          headline = `🎉 Đã thoát EXIT (${total} bước)!`;
+          subline = 'Bàn cờ đã hoàn thành';
+        }
+        return {
+          title: '🟥 Unblock Matrix',
+          headline,
+          subline,
+          canvasEl: els.boardCanvas,
+          canStep: total > 0,
+          stepText: total > 0 ? `${Math.min(state.stepIdx, total)}/${total}` : '',
+          prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updateUI(); } },
+          nextStep: () => { stopAutoPlay(); if (state.solution && state.stepIdx < total) { state.stepIdx++; updateUI(); } }
+        };
+      }
+    };
+  }
 })();

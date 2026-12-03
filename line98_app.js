@@ -83,18 +83,32 @@
     reader.readAsDataURL(file);
   }
 
-  function analyzeAndSolve() {
-    if (!state.img) return;
-    const maxDim = 1200;
-    const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
-    const w = Math.max(1, Math.round(state.img.width * scale));
-    const h = Math.max(1, Math.round(state.img.height * scale));
-    const off = document.createElement('canvas');
-    off.width = w; off.height = h;
-    off.getContext('2d').drawImage(state.img, 0, 0, w, h);
-    state.imageData = off.getContext('2d').getImageData(0, 0, w, h);
+  function analyzeAndSolve(srcCanvas = null, isLive = false) {
+    if (!state.img && !srcCanvas) return false;
+    let w, h, ctx;
+    if (srcCanvas) {
+      state.img = srcCanvas;
+      w = srcCanvas.width;
+      h = srcCanvas.height;
+      ctx = srcCanvas.getContext('2d');
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    } else {
+      const maxDim = 1200;
+      const scale = Math.min(1, maxDim / Math.max(state.img.width, state.img.height));
+      w = Math.max(1, Math.round(state.img.width * scale));
+      h = Math.max(1, Math.round(state.img.height * scale));
+      const off = document.createElement('canvas');
+      off.width = w; off.height = h;
+      ctx = off.getContext('2d');
+      ctx.drawImage(state.img, 0, 0, w, h);
+      state.imageData = ctx.getImageData(0, 0, w, h);
+    }
 
     const det = Line98Vision.analyzeLine98Image(state.imageData, { gridSize: 9 });
+    if (isLive && !det.ok) {
+      return false;
+    }
+
     state.vision = det;
     state.N = det.gridSize;
     state.bigGrid = cloneGrid(det.bigGrid);
@@ -115,10 +129,12 @@
       showStatus(det.warnings[0] || 'Không nhận diện được bàn cờ Line 98.', 'error');
       drawSourceCanvas();
       drawBoardCanvas();
-      return;
+      if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
+      return false;
     }
 
     runSolver();
+    return Boolean(state.result && state.result.ok);
   }
 
   // --- AI Solving ---
@@ -447,6 +463,7 @@
 
     drawSourceCanvas();
     drawBoardCanvas();
+    if (window.PuzzleHub && window.PuzzleHub.notifyHudUpdate) window.PuzzleHub.notifyHudUpdate();
   }
 
   // --- Interactive Board Cell Edit ---
@@ -529,4 +546,40 @@
     els.previewNextCheck.checked = false;
     runSolver();
   });
+
+  if (window.PuzzleHub) {
+    window.PuzzleHub.games.game4 = {
+      name: '🔮 Line 98',
+      autoContinuous: true,
+      analyzeFromCanvas: (canvas, opts) => analyzeAndSolve(canvas, Boolean(opts && opts.isLive)),
+      getHudSnapshot: () => {
+        const mv = getSelectedMove();
+        let headline = 'Chưa có gợi ý';
+        let subline = 'Hãy bật Live Capture hoặc dán ảnh Line 98';
+        if (mv) {
+          const col = COLORS[mv.color];
+          headline = `${col.name}: (${mv.fromR + 1}, ${mv.fromC + 1}) → (${mv.toR + 1}, ${mv.toC + 1})`;
+          subline = mv.reason;
+        }
+        return {
+          title: '🔮 Line 98',
+          headline,
+          subline,
+          canvasEl: els.boardCanvas,
+          canStep: Boolean(state.result && state.result.moves.length > 1),
+          stepText: mv ? `#${mv.rank}/${state.result.moves.length}` : '',
+          prevStep: () => {
+            if (!state.result || !state.result.moves.length) return;
+            state.selectedRank = (state.selectedRank - 1 + state.result.moves.length) % state.result.moves.length;
+            updateSelectionUI();
+          },
+          nextStep: () => {
+            if (!state.result || !state.result.moves.length) return;
+            state.selectedRank = (state.selectedRank + 1) % state.result.moves.length;
+            updateSelectionUI();
+          }
+        };
+      }
+    };
+  }
 })();

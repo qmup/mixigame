@@ -876,3 +876,71 @@ kbd {
   font-size: 0.82rem;
   color: var(--text-muted);
 }
+
+/* Live Capture Bar & ROI Cropper */
+.live-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  background: linear-gradient(135deg, rgba(16, 45, 62, 0.9), rgba(10, 32, 48, 0.9));
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+}
+
+.live-bar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-interval-pill {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+  margin-left: auto;
+}
+
+.live-status-pill {
+  font-size: 0.82rem;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(6, 20, 34, 0.65);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.live-status-pill.live-active {
+  color: #7dd3fc;
+  border-color: rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.1);
+}
+
+.live-status-pill.live-success {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.live-status-pill.live-warning {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.live-status-pill.live-error {
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.btn-danger-active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+.live-crop-panel {
+  margin-bottom: 18px;
+}

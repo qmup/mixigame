@@ -3,7 +3,8 @@
 Bộ công cụ tự động nhận diện hình ảnh và tìm lời giải / nước đi tối ưu nhất cho các trò chơi giải đố (**100% offline, không cần cài thư viện ngoài**).
 
 - **Bản trực tuyến:** https://mixigame.vercel.app
-- **Chạy offline:** mở trực tiếp file `index.html` bằng trình duyệt (Chrome, Safari, Edge...), chọn tên trò chơi trên thanh menu rồi kéo thả ảnh hoặc nhấn **`⌘V` / `Ctrl+V`** dán thẳng ảnh chụp màn hình:
+- **Live Capture & Cửa sổ nổi (không cần cài Extension):** bấm **📺 Bật Live Capture** để chọn tab/cửa sổ game, rồi bấm **📌 Ghim cửa sổ nổi** (Picture-in-Picture luôn nổi đè trên game). Bot tự phát hiện khi bàn cờ dừng chuyển động và cập nhật nước đi tối ưu ngay lập tức.
+- **Hoặc up/dán ảnh thủ công:** mở trực tiếp `https://mixigame.vercel.app` (hoặc `index.html` offline), chọn tên trò chơi trên thanh menu rồi kéo thả ảnh hoặc nhấn **`⌘V` / `Ctrl+V`**:
   - **🧩 Jigsaw Shift:** tự nhận diện khay mảnh ghép, khớp hình khuyết/lồi + màu biên CIELAB, tối ưu toàn cục (Held-Karp DP + Branch-and-Bound LNS) và chỉ đường ghép từng bước.
   - **🧪 Water Sort:** tự tách màu CIELAB ΔE, chỉnh màu nhanh nếu cần và giải **A\*** tối ưu tuyệt đối.
   - **🟥 Unblock Matrix:** tự nhận diện ma trận `N×N`, khối mục tiêu & các thanh chắn, chạy **BFS** tìm số bước trượt ngắn nhất.
