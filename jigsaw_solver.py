@@ -175,15 +175,21 @@ def detect_jigsaw(w, h, rgb):
     best = max(bins.values(), key=lambda t: t[0])
     bg = (round(best[1] / best[0]), round(best[2] / best[0]), round(best[3] / best[0]))
 
-    def is_bg(x, y):
+    bg_luma = (bg[0] + bg[1] + bg[2]) / 3.0
+    fg_thresh = 16
+    flood_bg_thresh = 22
+
+    def d_bg_at(x, y):
+        if x < 0 or x >= w or y < 0 or y >= h:
+            return 0
         r, g, b = get_px(x, y)
-        return abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) <= 24
+        return abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2])
+
+    def is_bg(x, y):
+        return d_bg_at(x, y) <= 24
 
     def is_fg(x, y):
-        if x < 0 or x >= w or y < 0 or y >= h:
-            return False
-        r, g, b = get_px(x, y)
-        return abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 22
+        return d_bg_at(x, y) > fg_thresh
 
     # Detect inner tray bounds
     max_mx, max_my = int(w * 0.08), int(h * 0.09)
@@ -206,63 +212,242 @@ def detect_jigsaw(w, h, rgb):
         if pts and sum(pts) / len(pts) > 0.72:
             y_hi = y; break
 
-    x_proj = [0] * w
+    # 1. Detect rows (ys) from Y projection first (unaffected by centered/half-shifted rows)
     y_proj = [0] * h
     for y in range(y_lo, y_hi):
         for x in range(x_lo, x_hi):
             if is_fg(x, y):
-                x_proj[x] += 1
                 y_proj[y] += 1
 
-    xs = find_periodic_peaks(x_proj, x_lo, x_hi, 0.18, max(6, round((x_hi - x_lo) * 0.013)))
     ys = find_periodic_peaks(y_proj, y_lo, y_hi, 0.20, max(6, round((y_hi - y_lo) * 0.022)))
-    if len(xs) < 2 or len(ys) < 2:
+    if len(ys) < 2:
         raise RuntimeError("Không phát hiện được lưới mảnh ghép trong ảnh.")
 
-    pitch = min((xs[-1] - xs[0]) / (len(xs) - 1), (ys[-1] - ys[0]) / (len(ys) - 1))
-    probe_r = max(5, round(pitch * 0.14))
-    probe_s = max(1, round(probe_r / 6))
+    pitch_y = (ys[-1] - ys[0]) / (len(ys) - 1)
+    band_h = round(pitch_y * 0.48)
+    row_projs = []
+    row_totals = []
+    for r_idx, cy in enumerate(ys):
+        rp = [0] * w
+        ya = max(y_lo, round(cy - band_h))
+        yb = min(y_hi - 1, round(cy + band_h))
+        tot = 0
+        for y in range(ya, yb + 1):
+            for x in range(x_lo, x_hi):
+                if is_fg(x, y):
+                    rp[x] += 1
+                    tot += 1
+        row_projs.append(rp)
+        row_totals.append(tot)
 
+    max_row_tot = max(row_totals) if row_totals else 1
+    full_row_cnt = sum(1 for idx, t in enumerate(row_totals) if idx < len(ys) - 1 and t >= max_row_tot * 0.82)
+    x_proj_full = [0] * w
+    for r_idx, rp in enumerate(row_projs):
+        use_row = (len(ys) == 1) or (
+            (r_idx < len(ys) - 1 and row_totals[r_idx] >= max_row_tot * 0.82)
+            if full_row_cnt > 0 else (row_totals[r_idx] >= max_row_tot * 0.82)
+        )
+        if use_row:
+            for x in range(x_lo, x_hi):
+                x_proj_full[x] += rp[x]
+
+    xs_full = find_periodic_peaks(x_proj_full, x_lo, x_hi, 0.18, max(6, round(pitch_y * 0.22)))
+    if len(xs_full) < 2:
+        raise RuntimeError("Không phát hiện được lưới mảnh ghép trong ảnh.")
+
+    pitch_x = (xs_full[-1] - xs_full[0]) / (len(xs_full) - 1)
+    c0_full = xs_full[0]
+    pitch = min(pitch_x, pitch_y)
+
+    # Helper: Outside-in flood-fill silhouette keeping ONLY connected component containing piece center
+    mask_rx = max(10, round(pitch_x * 0.50))
+    mask_ry = max(10, round(pitch_y * 0.50))
+    mask_w = mask_rx * 2 + 1
+    mask_h = mask_ry * 2 + 1
+
+    def build_silhouette(cx_f, cy_f):
+        icx, icy = round(cx_f), round(cy_f)
+        mx0, my0 = icx - mask_rx, icy - mask_ry
+        bg_mask = bytearray(mask_w * mask_h)
+        q = []
+
+        def try_bg(lx, ly):
+            idx = ly * mask_w + lx
+            if bg_mask[idx]:
+                return
+            if d_bg_at(mx0 + lx, my0 + ly) <= flood_bg_thresh:
+                bg_mask[idx] = 1
+                q.append(idx)
+
+        for lx in range(mask_w):
+            try_bg(lx, 0)
+            try_bg(lx, mask_h - 1)
+        for ly in range(mask_h):
+            try_bg(0, ly)
+            try_bg(mask_w - 1, ly)
+
+        qi = 0
+        while qi < len(q):
+            cur = q[qi]; qi += 1
+            lx = cur % mask_w
+            ly = cur // mask_w
+            if lx > 0: try_bg(lx - 1, ly)
+            if lx + 1 < mask_w: try_bg(lx + 1, ly)
+            if ly > 0: try_bg(lx, ly - 1)
+            if ly + 1 < mask_h: try_bg(lx, ly + 1)
+
+        piece_mask = bytearray(mask_w * mask_h)
+        seed = -1
+        seed_r = max(2, round(pitch * 0.08))
+        for rad in range(seed_r + 1):
+            for dy in range(-rad, rad + 1):
+                for dx in range(-rad, rad + 1):
+                    idx = (mask_ry + dy) * mask_w + (mask_rx + dx)
+                    if not bg_mask[idx]:
+                        seed = idx
+                        break
+                if seed >= 0:
+                    break
+            if seed >= 0:
+                break
+
+        area = 0
+        if seed >= 0:
+            piece_mask[seed] = 1
+            q2 = [seed]
+            qi2 = 0
+            area = 1
+            while qi2 < len(q2):
+                cur = q2[qi2]; qi2 += 1
+                lx = cur % mask_w
+                ly = cur // mask_w
+                if lx > 0:
+                    ni = cur - 1
+                    if not bg_mask[ni] and not piece_mask[ni]:
+                        piece_mask[ni] = 1; q2.append(ni); area += 1
+                if lx + 1 < mask_w:
+                    ni = cur + 1
+                    if not bg_mask[ni] and not piece_mask[ni]:
+                        piece_mask[ni] = 1; q2.append(ni); area += 1
+                if ly > 0:
+                    ni = cur - mask_w
+                    if not bg_mask[ni] and not piece_mask[ni]:
+                        piece_mask[ni] = 1; q2.append(ni); area += 1
+                if ly + 1 < mask_h:
+                    ni = cur + mask_w
+                    if not bg_mask[ni] and not piece_mask[ni]:
+                        piece_mask[ni] = 1; q2.append(ni); area += 1
+
+        return mx0, my0, piece_mask, area
+
+    # 2. Per-row horizontal phase alignment (supports both 0-shift and 0.5-pitch centered rows)
+    core_half = max(4, round(pitch_x * 0.24))
+    gap_half = max(2, round(pitch_x * 0.10))
+    probe_r = max(5, round(pitch * 0.18))
+    probe_s = max(1, round(probe_r / 5))
     raw_centers = []
-    for r, cy in enumerate(ys):
-        for c, cx in enumerate(xs):
+
+    for r_idx, cy in enumerate(ys):
+        rp = row_projs[r_idx]
+        best_shift = 0.0
+        best_sc = -1e18
+        steps = max(20, round(pitch_x * 2))
+        for si in range(steps):
+            sh = (si / steps) * pitch_x
+            x = c0_full + sh
+            while x - pitch_x >= x_lo + pitch_x * 0.20:
+                x -= pitch_x
+            sc = 0.0
+            while x <= x_hi - pitch_x * 0.20:
+                ix = round(x)
+                gx = round(x + pitch_x * 0.5)
+                a1, b1 = max(x_lo, ix - core_half), min(x_hi, ix + core_half + 1)
+                a2, b2 = max(x_lo, gx - gap_half), min(x_hi, gx + gap_half + 1)
+                sc += sum(rp[a1:b1]) - 1.4 * sum(rp[a2:b2])
+                x += pitch_x
+            if sc > best_sc:
+                best_sc = sc
+                best_shift = sh
+
+        frac = best_shift / pitch_x
+        if frac < 0.14 or frac > 0.86:
+            snapped = 0.0
+        elif abs(frac - 0.5) < 0.14:
+            snapped = 0.5 * pitch_x
+        else:
+            snapped = best_shift
+
+        x_start = c0_full + snapped
+        while x_start - pitch_x >= x_lo + pitch_x * 0.25:
+            x_start -= pitch_x
+
+        col_idx = 0
+        cx = x_start
+        while cx <= x_hi - pitch_x * 0.25:
             fg_cnt = tot = 0
             for oy in range(-probe_r, probe_r + 1, probe_s):
                 for ox in range(-probe_r, probe_r + 1, probe_s):
                     tot += 1
                     if is_fg(round(cx + ox), round(cy + oy)):
                         fg_cnt += 1
-            if fg_cnt / tot >= 0.35:
-                raw_centers.append((r, c, cx, cy))
+            fg_frac = fg_cnt / tot if tot else 0.0
+            occupied = fg_frac >= 0.28
+            if not occupied and fg_frac >= 0.08:
+                _, _, _, area = build_silhouette(cx, cy)
+                if area >= pitch * pitch * 0.22:
+                    occupied = True
+            if occupied:
+                raw_centers.append((r_idx, col_idx, cx, cy))
+                col_idx += 1
+            cx += pitch_x
 
-    # Auto-detect bevel offsets
+    # 3. Brightness-invariant core boundary & bevel detection
     sh1, sh2 = round(pitch * 0.19), round(pitch * 0.23)
     d_min, d_max = max(6, round(pitch * 0.21)), round(pitch * 0.42)
 
     def find_bevel(axis, sign):
-        lumas, fgs = [], []
+        best_b_d = -1
+        best_b_drop = -1e9
+        best_b_lum = 0.0
+        best_fg_d = d_min
+        best_fg_drop = -1e9
+        last_fg = d_min
         for d in range(d_min, d_max + 1):
-            ls = fc = cnt = 0
+            ls = lo = fc = fco = cnt = 0
             for _, _, cx, cy in raw_centers:
                 for s in (-sh2, -sh1, sh1, sh2):
                     x = round(cx + (sign * d if axis == "x" else s))
                     y = round(cy + (sign * d if axis == "y" else s))
-                    if 0 <= x < w and 0 <= y < h:
+                    xo = round(cx + (sign * (d + 2) if axis == "x" else s))
+                    yo = round(cy + (sign * (d + 2) if axis == "y" else s))
+                    if 0 <= x < w and 0 <= y < h and 0 <= xo < w and 0 <= yo < h:
                         r_, g_, b_ = get_px(x, y)
+                        ro_, go_, bo_ = get_px(xo, yo)
                         ls += (r_ + g_ + b_) / 3.0
+                        lo += (ro_ + go_ + bo_) / 3.0
                         cnt += 1
-                        if is_fg(x, y):
-                            fc += 1
-            lumas.append((d, ls / cnt if cnt else 0))
-            fgs.append((d, fc / cnt if cnt else 0))
-        peak = max(lumas, key=lambda t: t[1])
-        if peak[1] > lumas[0][1] + 18:
-            return peak[0], True
-        last_fg = d_min
-        for d, f in fgs:
-            if f >= 0.55:
+                        if is_fg(x, y): fc += 1
+                        if is_fg(xo, yo): fco += 1
+            if not cnt:
+                continue
+            avg_l = ls / cnt
+            l_drop = (ls - lo) / cnt
+            fg_f = fc / cnt
+            fg_drop = (fc - fco) / cnt
+            if fg_f >= 0.55:
                 last_fg = d
-        return last_fg, False
+            if fg_f >= 0.70:
+                if l_drop > best_b_drop:
+                    best_b_drop = l_drop
+                    best_b_d = d
+                    best_b_lum = avg_l
+                if fg_drop > best_fg_drop:
+                    best_fg_drop = fg_drop
+                    best_fg_d = d
+        if best_b_d >= 0 and best_b_drop > 28.0 and best_b_lum > bg_luma + 22.0:
+            return best_b_d, True
+        return (best_fg_d if best_fg_drop > 0.35 else last_fg), False
 
     off_L, hbL = find_bevel("x", -1)
     off_R, hbR = find_bevel("x", +1)
@@ -284,10 +469,21 @@ def detect_jigsaw(w, h, rgb):
             "e": {},
         })
 
+    # 4. Classify edges via flood-fill piece silhouettes
+    silhouettes = [build_silhouette(p["cx"], p["cy"]) for p in pieces]
     out_s, out_e, out_w = max(3, int(core_w * 0.10 + 0.5)), max(6, int(core_w * 0.23 + 0.5)), max(2, int(core_w * 0.08 + 0.5))
     in_s, in_e, in_w = 0, max(4, int(core_w * 0.11 + 0.5)), max(2, int(core_w * 0.06 + 0.5))
 
-    for p in pieces:
+    for idx, p in enumerate(pieces):
+        mx0, my0, pmask, area = silhouettes[idx]
+        use_sil = area >= core_w * core_h * 0.45
+
+        def is_piece_px(gx, gy):
+            if not use_sil:
+                return is_fg(gx, gy)
+            lx, ly = round(gx) - mx0, round(gy) - my0
+            return 0 <= lx < mask_w and 0 <= ly < mask_h and pmask[ly * mask_w + lx] == 1
+
         for side in ("T", "R", "B", "L"):
             bd = hh if side in ("T", "B") else hw
             of = ot = inf = int_ = 0
@@ -296,13 +492,13 @@ def detect_jigsaw(w, h, rgb):
                     x = int(p["cx"] + (-d if side == "L" else d if side == "R" else s) + 0.5)
                     y = int(p["cy"] + (-d if side == "T" else d if side == "B" else s) + 0.5)
                     ot += 1
-                    if is_fg(x, y): of += 1
+                    if is_piece_px(x, y): of += 1
             for d in range(int(bd - in_e + 0.5), int(bd - in_s + 0.5) + 1):
                 for s in range(-in_w, in_w + 1):
                     x = int(p["cx"] + (-d if side == "L" else d if side == "R" else s) + 0.5)
                     y = int(p["cy"] + (-d if side == "T" else d if side == "B" else s) + 0.5)
                     int_ += 1
-                    if is_fg(x, y): inf += 1
+                    if is_piece_px(x, y): inf += 1
             p["e"][side] = 1 if of / ot > 0.45 else (-1 if inf / int_ < 0.65 else 0)
 
     R = sum(1 for p in pieces if p["e"]["L"] == 0)
@@ -310,21 +506,34 @@ def detect_jigsaw(w, h, rgb):
     if R * C != len(pieces):
         raise RuntimeError(f"Số mảnh ({len(pieces)}) không khớp với kích thước viền nhận diện ({R}x{C}).")
 
-    # Detect tab/blank bevel depth
-    u_tab = u_blank = round(core_w * 0.255)
-    if has_bevel:
-        best_tl = best_bl = -1.0
-        for u in range(max(4, round(core_w * 0.14)), round(core_w * 0.36) + 1):
-            tv, bv = [], []
-            for p in pieces:
-                if p["e"]["R"] == 1:
-                    r_, g_, b_ = get_px(min(w - 1, round(p["xR"] + u)), round(p["cy"]))
-                    tv.append((r_ + g_ + b_) / 3.0)
-                elif p["e"]["R"] == -1:
-                    r_, g_, b_ = get_px(max(0, round(p["xR"] - u)), round(p["cy"]))
-                    bv.append((r_ + g_ + b_) / 3.0)
-            if tv and sum(tv) / len(tv) > best_tl: best_tl = sum(tv) / len(tv); u_tab = u
-            if bv and sum(bv) / len(bv) > best_bl: best_bl = sum(bv) / len(bv); u_blank = u
+    # 5. Detect exact tab/blank depth directly from silhouettes
+    u_tab = round(core_w * 0.255)
+    tab_depths, blank_depths = [], []
+    u_max_scan = round(core_w * 0.42)
+    for idx, p in enumerate(pieces):
+        mx0, my0, pmask, area = silhouettes[idx]
+        if area < core_w * core_h * 0.45:
+            continue
+        for side, edge_pos, sign in (("R", p["xR"], 1), ("L", p["xL"], -1)):
+            if p["e"][side] == 1:
+                far = 0
+                for u in range(1, u_max_scan + 1):
+                    lx, ly = round(edge_pos + sign * u) - mx0, round(p["cy"]) - my0
+                    if 0 <= lx < mask_w and 0 <= ly < mask_h and pmask[ly * mask_w + lx] == 1:
+                        far = u
+                if far >= round(core_w * 0.14):
+                    tab_depths.append(far)
+            elif p["e"][side] == -1:
+                far = 0
+                for u in range(1, u_max_scan + 1):
+                    lx, ly = round(edge_pos - sign * u) - mx0, round(p["cy"]) - my0
+                    if not (0 <= lx < mask_w and 0 <= ly < mask_h and pmask[ly * mask_w + lx] == 1):
+                        far = u
+                if far >= round(core_w * 0.14):
+                    blank_depths.append(far)
+    if tab_depths:
+        u_tab = round(median_val(tab_depths))
+    u_blank = max(u_tab, round(median_val(blank_depths))) if blank_depths else u_tab
 
     inset1 = max(3, round(core_w * 0.06)) if has_bevel else max(1, round(core_w * 0.03))
     inset2 = inset1 + max(2, round(core_w * 0.04))
@@ -369,11 +578,12 @@ def detect_jigsaw(w, h, rgb):
             prof[side] = pts
         profiles.append(prof)
 
+    max_tray_cols = max((p["tray_c"] + 1 for p in pieces), default=len(xs_full))
     return {
-        "bg": bg, "tray_rows": len(ys), "tray_cols": len(xs),
+        "bg": bg, "tray_rows": len(ys), "tray_cols": max_tray_cols,
         "R": R, "C": C, "core_w": core_w, "core_h": core_h,
         "u_tab": u_tab, "pieces": pieces, "profiles": profiles,
-        "is_in_place": (len(ys) == R and len(xs) == C and len(pieces) == R * C),
+        "is_in_place": (len(ys) == R and max_tray_cols == C and len(pieces) == R * C),
     }
 
 

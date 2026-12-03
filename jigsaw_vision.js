@@ -170,50 +170,234 @@
     const data = imageData.data;
 
     const bg = estimateTrayBackground(data, w, h);
+    const bgLuma = (bg[0] + bg[1] + bg[2]) / 3;
     const { xLo, xHi, yLo, yHi } = detectTrayBounds(data, w, h, bg);
 
-    const fgThresh = 22;
-    const isFg = (x, y) => {
-      if (x < 0 || x >= w || y < 0 || y >= h) return false;
+    const fgThresh = 16;
+    const floodBgThresh = 22;
+    const dBgAt = (x, y) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return 0;
       const p = (y * w + x) * 4;
-      return Math.abs(data[p] - bg[0]) + Math.abs(data[p + 1] - bg[1]) + Math.abs(data[p + 2] - bg[2]) > fgThresh;
+      return Math.abs(data[p] - bg[0]) + Math.abs(data[p + 1] - bg[1]) + Math.abs(data[p + 2] - bg[2]);
     };
+    const isFg = (x, y) => dBgAt(x, y) > fgThresh;
 
-    // Project foreground onto X and Y
-    const xProj = new Int32Array(w);
+    // 1. Project foreground onto Y first (unaffected by centered/half-shifted rows!)
     const yProj = new Int32Array(h);
     for (let y = yLo; y < yHi; y++) {
       for (let x = xLo; x < xHi; x++) {
-        if (isFg(x, y)) {
-          xProj[x]++;
-          yProj[y]++;
-        }
+        if (isFg(x, y)) yProj[y]++;
       }
     }
 
-    const smoothX = Math.max(6, Math.round((xHi - xLo) * 0.013));
     const smoothY = Math.max(6, Math.round((yHi - yLo) * 0.022));
-    const xs = findPeriodicPeaks(xProj, xLo, xHi, 0.18, smoothX);
     const ys = findPeriodicPeaks(yProj, yLo, yHi, 0.20, smoothY);
 
-    if (xs.length < 2 || ys.length < 2) {
+    if (ys.length < 2) {
       return {
         ok: false,
         error: 'Không phát hiện được lưới mảnh ghép trong ảnh. Hãy đảm bảo ảnh chụp rõ khung chứa các mảnh ghép.'
       };
     }
 
-    const pitchX = (xs[xs.length - 1] - xs[0]) / (xs.length - 1);
     const pitchY = (ys[ys.length - 1] - ys[0]) / (ys.length - 1);
+    // Compute per-row horizontal foreground projections (full row height including top/bottom tabs)
+    const bandH = Math.round(pitchY * 0.48);
+    const rowProjs = [];
+    const rowTotals = [];
+    let maxRowTotal = 0;
+    for (let r = 0; r < ys.length; r++) {
+      const rp = new Float64Array(w);
+      const ya = Math.max(yLo, Math.round(ys[r] - bandH));
+      const yb = Math.min(yHi - 1, Math.round(ys[r] + bandH));
+      let tot = 0;
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xLo; x < xHi; x++) {
+          if (isFg(x, y)) {
+            rp[x]++;
+            tot++;
+          }
+        }
+      }
+      rowProjs.push(rp);
+      rowTotals.push(tot);
+      if (tot > maxRowTotal) maxRowTotal = tot;
+    }
+
+    // Build global X projection using ONLY full-width rows (excludes shorter centered bottom row!)
+    const xProjFull = new Int32Array(w);
+    const fullRowCount = ys.length > 1
+      ? rowTotals.filter((t, idx) => idx < ys.length - 1 && t >= maxRowTotal * 0.82).length
+      : 1;
+    for (let r = 0; r < ys.length; r++) {
+      const useRow = (ys.length === 1) ||
+        (fullRowCount > 0 ? (r < ys.length - 1 && rowTotals[r] >= maxRowTotal * 0.82) : (rowTotals[r] >= maxRowTotal * 0.82));
+      if (!useRow) continue;
+      const rp = rowProjs[r];
+      for (let x = xLo; x < xHi; x++) xProjFull[x] += rp[x];
+    }
+
+    const smoothX = Math.max(6, Math.round(pitchY * 0.22));
+    const xsFull = findPeriodicPeaks(xProjFull, xLo, xHi, 0.18, smoothX);
+
+    if (xsFull.length < 2) {
+      return {
+        ok: false,
+        error: 'Không phát hiện được lưới mảnh ghép trong ảnh. Hãy đảm bảo ảnh chụp rõ khung chứa các mảnh ghép.'
+      };
+    }
+
+    const pitchX = (xsFull[xsFull.length - 1] - xsFull[0]) / (xsFull.length - 1);
+    const c0Full = xsFull[0];
     const pitch = Math.min(pitchX, pitchY);
 
-    // Find occupied tray cells
-    const probeR = Math.max(5, Math.round(pitch * 0.14));
-    const probeStep = Math.max(1, Math.round(probeR / 6));
+    // Helper: Outside-in flood-fill silhouette mask around (cx, cy) keeping ONLY component containing center.
+    // Eliminates neighboring tabs, mouse cursors, and dark background-like interiors enclosed by a piece border!
+    const maskRx = Math.max(10, Math.round(pitchX * 0.50));
+    const maskRy = Math.max(10, Math.round(pitchY * 0.50));
+    const maskW = maskRx * 2 + 1;
+    const maskH = maskRy * 2 + 1;
+
+    function buildPieceSilhouette(cxF, cyF) {
+      const icx = Math.round(cxF);
+      const icy = Math.round(cyF);
+      const mx0 = icx - maskRx;
+      const my0 = icy - maskRy;
+
+      // 1. Flood-fill background inward from window perimeter where dBg <= floodBgThresh
+      const bgMask = new Uint8Array(maskW * maskH);
+      const q = new Int32Array(maskW * maskH);
+      let qHead = 0, qTail = 0;
+
+      const tryBg = (lx, ly) => {
+        const idx = ly * maskW + lx;
+        if (bgMask[idx]) return;
+        if (dBgAt(mx0 + lx, my0 + ly) <= floodBgThresh) {
+          bgMask[idx] = 1;
+          q[qTail++] = idx;
+        }
+      };
+
+      for (let lx = 0; lx < maskW; lx++) {
+        tryBg(lx, 0);
+        tryBg(lx, maskH - 1);
+      }
+      for (let ly = 0; ly < maskH; ly++) {
+        tryBg(0, ly);
+        tryBg(maskW - 1, ly);
+      }
+
+      while (qHead < qTail) {
+        const cur = q[qHead++];
+        const lx = cur % maskW;
+        const ly = (cur / maskW) | 0;
+        if (lx > 0) tryBg(lx - 1, ly);
+        if (lx + 1 < maskW) tryBg(lx + 1, ly);
+        if (ly > 0) tryBg(lx, ly - 1);
+        if (ly + 1 < maskH) tryBg(lx, ly + 1);
+      }
+
+      // 2. Keep ONLY 4-connected foreground component touching the core center seed
+      const pieceMask = new Uint8Array(maskW * maskH);
+      let seedIdx = -1;
+      const seedR = Math.max(2, Math.round(pitch * 0.08));
+      outerSeed:
+      for (let rad = 0; rad <= seedR; rad++) {
+        for (let dy = -rad; dy <= rad; dy++) {
+          for (let dx = -rad; dx <= rad; dx++) {
+            const lx = maskRx + dx;
+            const ly = maskRy + dy;
+            const idx = ly * maskW + lx;
+            if (!bgMask[idx]) {
+              seedIdx = idx;
+              break outerSeed;
+            }
+          }
+        }
+      }
+
+      let area = 0;
+      if (seedIdx >= 0) {
+        let pHead = 0, pTail = 0;
+        pieceMask[seedIdx] = 1;
+        q[pTail++] = seedIdx;
+        area = 1;
+        while (pHead < pTail) {
+          const cur = q[pHead++];
+          const lx = cur % maskW;
+          const ly = (cur / maskW) | 0;
+          if (lx > 0) {
+            const ni = cur - 1;
+            if (!bgMask[ni] && !pieceMask[ni]) { pieceMask[ni] = 1; q[pTail++] = ni; area++; }
+          }
+          if (lx + 1 < maskW) {
+            const ni = cur + 1;
+            if (!bgMask[ni] && !pieceMask[ni]) { pieceMask[ni] = 1; q[pTail++] = ni; area++; }
+          }
+          if (ly > 0) {
+            const ni = cur - maskW;
+            if (!bgMask[ni] && !pieceMask[ni]) { pieceMask[ni] = 1; q[pTail++] = ni; area++; }
+          }
+          if (ly + 1 < maskH) {
+            const ni = cur + maskW;
+            if (!bgMask[ni] && !pieceMask[ni]) { pieceMask[ni] = 1; q[pTail++] = ni; area++; }
+          }
+        }
+      }
+
+      return { mx0, my0, mask: pieceMask, area };
+    }
+
+    // 2. Per-row horizontal phase alignment (handles 0-shift AND 0.5-pitch centered rows!)
+    const coreHalf = Math.max(4, Math.round(pitchX * 0.24));
+    const gapHalf = Math.max(2, Math.round(pitchX * 0.10));
+    const probeR = Math.max(5, Math.round(pitch * 0.18));
+    const probeStep = Math.max(1, Math.round(probeR / 5));
     const rawCenters = [];
+    let maxTrayCols = 0;
+
     for (let r = 0; r < ys.length; r++) {
-      for (let c = 0; c < xs.length; c++) {
-        const cx = xs[c], cy = ys[r];
+      const cy = ys[r];
+      const rp = rowProjs[r];
+
+      // Search horizontal comb phase s in [0, pitchX)
+      let bestShift = 0;
+      let bestSc = -1e18;
+      const steps = Math.max(20, Math.round(pitchX * 2));
+      for (let si = 0; si < steps; si++) {
+        const sh = (si / steps) * pitchX;
+        let x = c0Full + sh;
+        while (x - pitchX >= xLo + pitchX * 0.20) x -= pitchX;
+        let sc = 0;
+        for (; x <= xHi - pitchX * 0.20; x += pitchX) {
+          const ix = Math.round(x);
+          const gx = Math.round(x + pitchX * 0.5);
+          for (let dx = -coreHalf; dx <= coreHalf; dx++) {
+            const xx = ix + dx;
+            if (xx >= xLo && xx < xHi) sc += rp[xx];
+          }
+          for (let dx = -gapHalf; dx <= gapHalf; dx++) {
+            const xx = gx + dx;
+            if (xx >= xLo && xx < xHi) sc -= rp[xx] * 1.4;
+          }
+        }
+        if (sc > bestSc) {
+          bestSc = sc;
+          bestShift = sh;
+        }
+      }
+
+      // Snap to clean 0 or 0.5 * pitchX alignment when within 14% of pitchX
+      const frac = bestShift / pitchX;
+      let snappedShift = bestShift;
+      if (frac < 0.14 || frac > 0.86) snappedShift = 0;
+      else if (Math.abs(frac - 0.5) < 0.14) snappedShift = 0.5 * pitchX;
+
+      let xStart = c0Full + snappedShift;
+      while (xStart - pitchX >= xLo + pitchX * 0.25) xStart -= pitchX;
+
+      let colIdx = 0;
+      for (let cx = xStart; cx <= xHi - pitchX * 0.25; cx += pitchX) {
         let fgCnt = 0, tot = 0;
         for (let oy = -probeR; oy <= probeR; oy += probeStep) {
           for (let ox = -probeR; ox <= probeR; ox += probeStep) {
@@ -221,10 +405,18 @@
             if (isFg(Math.round(cx + ox), Math.round(cy + oy))) fgCnt++;
           }
         }
-        if (fgCnt / tot >= 0.35) {
-          rawCenters.push({ trayR: r, trayC: c, cx, cy });
+        const fgFrac = fgCnt / tot;
+        let occupied = fgFrac >= 0.28;
+        if (!occupied && fgFrac >= 0.08) {
+          // Even a solid dark-navy piece matching tray bg is enclosed inside its outline stroke
+          const sil = buildPieceSilhouette(cx, cy);
+          if (sil.area >= pitch * pitch * 0.22) occupied = true;
+        }
+        if (occupied) {
+          rawCenters.push({ trayR: r, trayC: colIdx++, cx, cy });
         }
       }
+      if (colIdx > maxTrayCols) maxTrayCols = colIdx;
     }
 
     if (rawCenters.length < 4) {
@@ -234,51 +426,61 @@
       };
     }
 
-    // Auto-detect exact core square bevel boundaries (offL, offR, offT, offB) relative to tray cell centers!
-    // Scans shoulder tangent offsets (~0.19..0.24 * pitch) to skip center tab/blank.
+    // 3. Auto-detect exact core square boundaries (offL, offR, offT, offB) relative to piece centers!
+    // Uses brightness-invariant fg-drop + outward luma drop across shoulder tangent offsets (~0.19..0.23 * pitch).
     const sh1 = Math.round(pitch * 0.19);
     const sh2 = Math.round(pitch * 0.23);
     const dMin = Math.max(6, Math.round(pitch * 0.21));
     const dMax = Math.round(pitch * 0.42);
 
     function findBevelOffset(axis, sign) {
-      // Measure both brightness (detects white/silver 3D bevel line) and fg fraction (fallback for bevel-less pieces)
-      const lumas = [];
-      const fgFracs = [];
+      let bestBevelD = -1, bestBevelDrop = -1e9, bestBevelLuma = 0;
+      let bestFgD = dMin, bestFgDrop = -1e9;
+      let lastFg = dMin;
+
       for (let d = dMin; d <= dMax; d++) {
-        let lSum = 0, lCnt = 0, fgCnt = 0;
+        let lSum = 0, lOutSum = 0, lCnt = 0, fgCnt = 0, fgOutCnt = 0;
         for (const rc of rawCenters) {
           for (const s of [-sh2, -sh1, sh1, sh2]) {
             const x = Math.round(rc.cx + (axis === 'x' ? sign * d : s));
             const y = Math.round(rc.cy + (axis === 'y' ? sign * d : s));
-            if (x >= 0 && x < w && y >= 0 && y < h) {
+            const xo = Math.round(rc.cx + (axis === 'x' ? sign * (d + 2) : s));
+            const yo = Math.round(rc.cy + (axis === 'y' ? sign * (d + 2) : s));
+            if (x >= 0 && x < w && y >= 0 && y < h && xo >= 0 && xo < w && yo >= 0 && yo < h) {
               const p = (y * w + x) * 4;
+              const po = (yo * w + xo) * 4;
               lSum += (data[p] + data[p + 1] + data[p + 2]) / 3;
+              lOutSum += (data[po] + data[po + 1] + data[po + 2]) / 3;
               lCnt++;
               if (isFg(x, y)) fgCnt++;
+              if (isFg(xo, yo)) fgOutCnt++;
             }
           }
         }
-        lumas.push({ d, v: lCnt ? lSum / lCnt : 0 });
-        fgFracs.push({ d, f: lCnt ? fgCnt / lCnt : 0 });
+        if (!lCnt) continue;
+        const avgL = lSum / lCnt;
+        const lDrop = (lSum - lOutSum) / lCnt;
+        const fgF = fgCnt / lCnt;
+        const fgDrop = (fgCnt - fgOutCnt) / lCnt;
+        if (fgF >= 0.55) lastFg = d;
+
+        if (fgF >= 0.70) {
+          if (lDrop > bestBevelDrop) {
+            bestBevelDrop = lDrop;
+            bestBevelD = d;
+            bestBevelLuma = avgL;
+          }
+          if (fgDrop > bestFgDrop) {
+            bestFgDrop = fgDrop;
+            bestFgD = d;
+          }
+        }
       }
 
-      // Check if there is a prominent bright bevel peak (significantly brighter than interior at dMin)
-      const interiorLuma = lumas[0].v;
-      let peak = lumas[0];
-      for (const item of lumas) {
-        if (item.v > peak.v) peak = item;
+      if (bestBevelD >= 0 && bestBevelDrop > 28 && bestBevelLuma > bgLuma + 22) {
+        return { d: bestBevelD, hasBevel: true };
       }
-      if (peak.v > interiorLuma + 18) {
-        return { d: peak.d, hasBevel: true };
-      }
-
-      // Fallback (no bright bevel): last offset where fg fraction >= 0.55
-      let lastFg = dMin;
-      for (const item of fgFracs) {
-        if (item.f >= 0.55) lastFg = item.d;
-      }
-      return { d: lastFg, hasBevel: false };
+      return { d: bestFgDrop > 0.35 ? bestFgD : lastFg, hasBevel: false };
     }
 
     const bL = findBevelOffset('x', -1);
@@ -310,7 +512,9 @@
       };
     });
 
-    // Classify all 4 edges (T, R, B, L) into +1 (TAB), -1 (BLANK), 0 (FLAT)
+    // 4. Build per-piece flood-fill silhouettes and classify all 4 edges (T, R, B, L) into +1 (TAB), -1 (BLANK), 0 (FLAT)
+    const silhouettes = pieces.map((p) => buildPieceSilhouette(p.cx, p.cy));
+
     const outStart = Math.max(3, Math.round(coreW * 0.10));
     const outEnd = Math.max(outStart + 3, Math.round(coreW * 0.23));
     const outSpan = Math.max(2, Math.round(coreW * 0.08));
@@ -318,7 +522,18 @@
     const inEnd = Math.max(4, Math.round(coreW * 0.11));
     const inSpan = Math.max(2, Math.round(coreW * 0.06));
 
-    for (const p of pieces) {
+    for (let idx = 0; idx < pieces.length; idx++) {
+      const p = pieces[idx];
+      const sil = silhouettes[idx];
+      const useSil = sil.area >= coreW * coreH * 0.45;
+      const isPiecePx = (gx, gy) => {
+        if (!useSil) return isFg(gx, gy);
+        const lx = Math.round(gx) - sil.mx0;
+        const ly = Math.round(gy) - sil.my0;
+        if (lx < 0 || lx >= maskW || ly < 0 || ly >= maskH) return false;
+        return sil.mask[ly * maskW + lx] === 1;
+      };
+
       for (const side of ['T', 'R', 'B', 'L']) {
         const bd = (side === 'T' || side === 'B') ? hh : hw;
         let outFg = 0, outTot = 0;
@@ -327,7 +542,7 @@
             const x = Math.round(p.cx + (side === 'L' ? -d : side === 'R' ? d : s));
             const y = Math.round(p.cy + (side === 'T' ? -d : side === 'B' ? d : s));
             outTot++;
-            if (isFg(x, y)) outFg++;
+            if (isPiecePx(x, y)) outFg++;
           }
         }
         let inFg = 0, inTot = 0;
@@ -336,7 +551,7 @@
             const x = Math.round(p.cx + (side === 'L' ? -d : side === 'R' ? d : s));
             const y = Math.round(p.cy + (side === 'T' ? -d : side === 'B' ? d : s));
             inTot++;
-            if (isFg(x, y)) inFg++;
+            if (isPiecePx(x, y)) inFg++;
           }
         }
         const outRatio = outTot ? outFg / outTot : 0;
@@ -345,7 +560,7 @@
       }
     }
 
-    // Infer assembled puzzle grid size R_grid x C_grid from flat borders
+    // 5. Infer assembled puzzle grid size R_grid x C_grid from flat borders
     const N = pieces.length;
     const flatT = pieces.filter((p) => p.e.T === 0).length;
     const flatB = pieces.filter((p) => p.e.B === 0).length;
@@ -379,34 +594,40 @@
       if (bestPair) { R = bestPair[0]; C = bestPair[1]; }
     }
 
-    // Auto-detect tab tip bevel depth & blank wall bevel depth (relative to core bevel)
+    // 6. Auto-detect exact tab crown depth & blank wall depth from piece silhouettes!
     let uTab = Math.round(coreW * 0.255);
     let uBlank = Math.round(coreW * 0.255);
-    if (hasBevel) {
-      const uMin = Math.max(4, Math.round(coreW * 0.14));
-      const uMax = Math.round(coreW * 0.36);
-      let bestTabL = -1, bestBlankL = -1;
-      for (let u = uMin; u <= uMax; u++) {
-        let ts = 0, tc = 0, bs = 0, bc = 0;
-        for (const p of pieces) {
-          if (p.e.R === 1) {
-            const x = Math.min(w - 1, Math.round(p.xR + u));
-            const y = Math.round(p.cy);
-            const idx = (y * w + x) * 4;
-            ts += (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-            tc++;
-          } else if (p.e.R === -1) {
-            const x = Math.max(0, Math.round(p.xR - u));
-            const y = Math.round(p.cy);
-            const idx = (y * w + x) * 4;
-            bs += (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-            bc++;
+    const tabDepths = [];
+    const blankDepths = [];
+    const uMaxScan = Math.round(coreW * 0.42);
+    for (let idx = 0; idx < pieces.length; idx++) {
+      const p = pieces[idx];
+      const sil = silhouettes[idx];
+      if (sil.area < coreW * coreH * 0.45) continue;
+      const isP = (gx, gy) => {
+        const lx = Math.round(gx) - sil.mx0;
+        const ly = Math.round(gy) - sil.my0;
+        return lx >= 0 && lx < maskW && ly >= 0 && ly < maskH && sil.mask[ly * maskW + lx] === 1;
+      };
+      for (const [side, edgePos, sign] of [['R', p.xR, +1], ['L', p.xL, -1]]) {
+        if (p.e[side] === 1) {
+          let far = 0;
+          for (let u = 1; u <= uMaxScan; u++) {
+            if (isP(edgePos + sign * u, p.cy)) far = u;
           }
+          if (far >= Math.round(coreW * 0.14)) tabDepths.push(far);
+        } else if (p.e[side] === -1) {
+          let far = 0;
+          for (let u = 1; u <= uMaxScan; u++) {
+            if (!isP(edgePos - sign * u, p.cy)) far = u;
+          }
+          if (far >= Math.round(coreW * 0.14)) blankDepths.push(far);
         }
-        if (tc && ts / tc > bestTabL) { bestTabL = ts / tc; uTab = u; }
-        if (bc && bs / bc > bestBlankL) { bestBlankL = bs / bc; uBlank = u; }
       }
     }
+    if (tabDepths.length) uTab = Math.round(median(tabDepths));
+    // Interlocking tab and blank share identical geometric depth; blank's shadow/bevel shrinks raw !mask depth
+    uBlank = blankDepths.length ? Math.max(uTab, Math.round(median(blankDepths))) : uTab;
 
     // Extract clean CIELAB seam profiles (shoulders + tab crown / blank wall, skipping bevel!)
     const inset1 = hasBevel ? Math.max(3, Math.round(coreW * 0.06)) : Math.max(1, Math.round(coreW * 0.03));
@@ -475,14 +696,14 @@
     });
 
     // Check if the tray itself is already an in-place R x C grid (for swap-mode detection!)
-    const isInPlaceGrid = (ys.length === R && xs.length === C && pieces.length === R * C);
+    const isInPlaceGrid = (ys.length === R && maxTrayCols === C && pieces.length === R * C);
 
     return {
       ok: true,
       bg,
       fgThresh,
       trayRows: ys.length,
-      trayCols: xs.length,
+      trayCols: maxTrayCols,
       pitchX,
       pitchY,
       coreW,
