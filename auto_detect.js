@@ -25,7 +25,6 @@
         game3: require('./unblock_vision.js'),
         game4: require('./line98_vision.js'),
         game5: require('./sokoban_vision.js'),
-        game6: require('./pokemon_vision.js'),
         game7: require('./memory_vision.js')
       };
     }
@@ -35,7 +34,6 @@
       game3: root.UnblockVision || null,
       game4: root.Line98Vision || null,
       game5: root.SokobanVision || null,
-      game6: root.PokemonVision || null,
       game7: root.MemoryVision || null
     };
   }
@@ -429,13 +427,19 @@
     }
 
     if (gameId === 'game5') {
-      // Sokoban (Đẩy Thùng): brick walls + 1 cyan player + K orange/green boxes == K green goals
+      // Đẩy Thùng (Sokoban): brick walls enclosing 1 cyan player + K orange/green boxes == K green goals
       const det = mod.analyzeSokobanImage(subImg, {});
       if (!det || !det.ok || !det.box) return null;
       if (det.warnings && det.warnings.length > 0) return null;
       if (det.playerCount !== 1) return null;
       if (det.boxCount < 1 || det.boxCount !== det.goalCount) return null;
       if ((det.wallCount || 0) < 12) return null;
+      // Strict structural guards to prevent false positives on Ghép Tranh / photos:
+      if (det.enclosedOk === false) return null;
+      if ((det.borderWallRatio || 0) < 0.45) return null;
+      if ((det.seamScore || 0) < 6.0) return null;
+      // Do not trigger on a phantom 1-box + 0-visible-goal coincidence
+      if (det.inferredPlayerOnGoal && det.boxCount <= 1) return null;
       const b = det.box;
       const pad = Math.max(16, Math.round(Math.min(b.bw, b.bh) * 0.06));
       const tightRect = makeTightRect(region, b.x0, b.y0, b.x1, b.y1, pad, pad, pad, pad, fullW, fullH);
@@ -465,7 +469,7 @@
     }
 
     if (gameId === 'game1') {
-      // Jigsaw Shift: exact RxC interlocking pieces (4 corners + flat borders + tab/blank parity)
+      // Ghép Tranh: exact RxC interlocking pieces (4 corners + flat borders + tab/blank parity)
       const det = mod.analyzeJigsawImage(subImg);
       if (!det || !det.ok || !det.shapeConsistent) return null;
       if (!det.pieces || det.pieces.length < 9 || det.R < 3 || det.C < 3) return null;
@@ -486,7 +490,7 @@
       const padY = Math.max(20, Math.round((det.pitchY || 60) * 0.55));
       const tightRect = makeTightRect(region, x0, y0, x1, y1, padX, padY, padX, padY, fullW, fullH);
       const confidence = Math.min(100, 86 + Math.min(14, det.pieces.length * 0.4));
-      return { gameId, matched: true, confidence, tightRect, region, det };
+      return { gameId, matched: true, confidence, itemCount: det.pieces.length, tightRect, region, det };
     }
 
     if (gameId === 'game7') {
@@ -516,26 +520,6 @@
         74 + Math.min(16, (solidCount / det.totalCards) * 16) + Math.min(14, det.totalCards * 0.35) - unknownPenalty
       );
       return { gameId, matched: true, confidence, itemCount: solidCount, tightRect, region, det };
-    }
-
-    if (gameId === 'game6') {
-      // Pokemon / Pikachu (Onet Connect): framed R x C tile grid with even-parity icon clusters
-      const det = mod.analyzePokemonImage(subImg, {});
-      if (!det || !det.ok || !det.box) return null;
-      if (det.rows < 4 || det.cols < 6) return null;
-      if (det.occupiedCount < 8 || det.typeCount < 4) return null;
-      if (det.oddCount > 0) return null;
-      if (!det.box.frame) return null;
-      const f = det.box.frame;
-      const fx0 = f.x0 !== undefined ? f.x0 : det.box.bx0;
-      const fy0 = f.y0 !== undefined ? f.y0 : det.box.by0;
-      const fx1 = f.x1 !== undefined ? f.x1 : det.box.bx1;
-      const fy1 = f.y1 !== undefined ? f.y1 : det.box.by1;
-      // Keep clean dark margin around outer rounded frame (clamped strictly inside region so no white margin enters!)
-      const pad = Math.max(10, Math.round(Math.min(det.box.bw, det.box.bh) * 0.03));
-      const tightRect = makeTightRect(region, fx0, fy0, fx1, fy1, pad, pad, pad, pad, fullW, fullH);
-      const confidence = Math.min(100, 78 + Math.min(12, det.typeCount * 0.6) + Math.min(10, det.occupiedCount * 0.11));
-      return { gameId, matched: true, confidence, itemCount: det.occupiedCount, tightRect, region, det };
     }
 
     return null;
@@ -584,7 +568,7 @@
   }
 
   /**
-   * Automatically identify WHICH of the 7 games is on screen AND locate its exact crop region!
+   * Automatically identify WHICH of the 6 games is on screen AND locate its exact crop region!
    */
   function detectGameAndRegion(imageData, opts = {}) {
     const visions = getVisions();
@@ -602,7 +586,7 @@
     const regions = extractCandidateRegions(imageData);
     // Probe order: fastest & most structurally distinctive first so full-tab scan stays snappy (<150ms)
     const fastGames = new Set(['game4', 'game3', 'game5', 'game7']);
-    const baseOrder = ['game4', 'game3', 'game5', 'game7', 'game2', 'game6', 'game1'];
+    const baseOrder = ['game4', 'game3', 'game5', 'game7', 'game2', 'game1'];
     const order = (preferred && fastGames.has(preferred))
       ? [preferred, ...baseOrder.filter((g) => g !== preferred)]
       : baseOrder;

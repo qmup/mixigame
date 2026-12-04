@@ -775,32 +775,32 @@
 
   if (window.PuzzleHub) {
     window.PuzzleHub.games.game1 = {
-      name: '🧩 Jigsaw Shift',
-      autoContinuous: false, // Solve once on capture; user presses snapshot for next level
+      name: '🧩 Ghép Tranh',
+      autoContinuous: false, // Solve once on capture; auto-resumes on new level or Detect lại
       analyzeFromCanvas: (canvas, opts) => analyzeAndSolve(4, canvas, Boolean(opts && opts.isLive)),
       getHudSnapshot: () => {
-        const active = getActiveStep();
         const total = getTotalSteps();
         let headline = 'Chưa có lời giải';
-        let subline = 'Bấm Chụp khung hình hoặc dán ảnh Jigsaw Shift';
-        if (active) {
+        let subline = 'Hãy bật Live + PiP hoặc dán ảnh Ghép Tranh';
+        if (state.solution) {
           if (state.solution.minSwaps) {
-            headline = `Đổi (${active.fromR + 1}-${active.fromC + 1}) ⇄ (${active.toR + 1}-${active.toC + 1})`;
-            subline = `Lượt đổi ${state.stepIdx + 1} / ${total}`;
+            const swaps = state.solution.minSwaps;
+            const preview = swaps.slice(0, 4).map((sw) => `(${sw.fromR + 1}-${sw.fromC + 1})⇄(${sw.toR + 1}-${sw.toC + 1})`).join(' · ');
+            headline = swaps.length
+              ? `Tối ưu ${swaps.length} lượt đổi chỗ`
+              : '🎉 Đã ghép hoàn chỉnh!';
+            subline = preview || `${state.solution.R}×${state.solution.C}`;
           } else {
-            headline = `Khay H${active.trayR + 1}-C${active.trayC + 1} → Ô ${active.targetR + 1}-${active.targetC + 1}`;
-            subline = `Bước ${active.step} / ${total} (${state.solution.R}×${state.solution.C})`;
+            const N = state.vision ? state.vision.pieces.length : total;
+            headline = `✅ Đã giải lưới ${state.solution.R}×${state.solution.C} (${N} mảnh)`;
+            subline = 'Số Hàng-Cột trên mỗi mảnh là vị trí đích cần ghép vào';
           }
         }
         return {
-          title: '🧩 Jigsaw Shift',
+          title: '🧩 Ghép Tranh',
           headline,
           subline,
-          canvasEl: els.sourceCanvas,
-          canStep: total > 0,
-          stepText: total > 0 ? `${state.stepIdx + 1}/${total}` : '',
-          prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updateUI(); } },
-          nextStep: () => { stopAutoPlay(); if (state.stepIdx < total - 1) { state.stepIdx++; updateUI(); } }
+          canvasEl: els.sourceCanvas
         };
       }
     };

@@ -164,7 +164,7 @@
     return lattice;
   }
 
-  function analyzeJigsawImage(imageData) {
+  function analyzeTrayCore(imageData) {
     const w = imageData.width;
     const h = imageData.height;
     const data = imageData.data;
@@ -718,6 +718,397 @@
       pieces,
       profiles
     };
+  }
+
+  function sliceSubImageData(src, rx, ry, rw, rh) {
+    const sw = src.width;
+    const sData = src.data;
+    const out = new Uint8ClampedArray(rw * rh * 4);
+    const rowBytes = rw * 4;
+    for (let dy = 0; dy < rh; dy++) {
+      const start = ((ry + dy) * sw + rx) * 4;
+      out.set(sData.subarray(start, start + rowBytes), dy * rowBytes);
+    }
+    return { width: rw, height: rh, data: out };
+  }
+
+  function isPerfectJigsawResult(det) {
+    if (!det || !det.ok || !det.shapeConsistent || !det.pieces || det.pieces.length < 4) return false;
+    let sumH = 0, sumV = 0;
+    for (const p of det.pieces) {
+      sumH += p.e.R + p.e.L;
+      sumV += p.e.T + p.e.B;
+    }
+    return sumH === 0 && sumV === 0;
+  }
+
+  // Locate framed textured sub-trays inside a full game screenshot (e.g. empty drop-zone board above + piece tray below)
+  function extractTrayCandidateRects(imageData) {
+    const W = imageData.width;
+    const H = imageData.height;
+    const data = imageData.data;
+
+    const scale = Math.min(1, 320 / Math.max(W, H));
+    const sw = Math.max(16, Math.round(W * scale));
+    const sh = Math.max(16, Math.round(H * scale));
+    const luma = new Uint8Array(sw * sh);
+
+    for (let y = 0; y < sh; y++) {
+      const oy = Math.min(H - 1, Math.floor(y / scale));
+      const rowOff = oy * W * 4;
+      const dRow = y * sw;
+      for (let x = 0; x < sw; x++) {
+        const ox = Math.min(W - 1, Math.floor(x / scale));
+        const p = rowOff + ox * 4;
+        luma[dRow + x] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+      }
+    }
+
+    const xEdge = new Float32Array(sw);
+    const yEdge = new Float32Array(sh);
+    for (let y = 2; y < sh - 2; y++) {
+      const ro = y * sw;
+      for (let x = 2; x < sw - 2; x++) {
+        const l = luma[ro + x];
+        if (Math.abs(l - luma[ro + x - 2]) + Math.abs(l - luma[ro + x + 2]) > 20) xEdge[x] += 1;
+        if (Math.abs(l - luma[(y - 2) * sw + x]) + Math.abs(l - luma[(y + 2) * sw + x]) > 20) yEdge[y] += 1;
+      }
+    }
+
+    const extractPeaks = (arr, minCnt, maxKeep) => {
+      const runs = [];
+      for (let i = 1; i < arr.length - 1; i++) {
+        if (arr[i] < minCnt) continue;
+        if (runs.length && i <= runs[runs.length - 1].end + 3) {
+          const cur = runs[runs.length - 1];
+          cur.end = i;
+          if (arr[i] > cur.val) { cur.val = arr[i]; cur.idx = i; }
+        } else {
+          runs.push({ start: i, end: i, idx: i, val: arr[i] });
+        }
+      }
+      if (runs.length > maxKeep) {
+        runs.sort((a, b) => b.val - a.val);
+        runs.length = maxKeep;
+        runs.sort((a, b) => a.idx - b.idx);
+      }
+      return runs.map((r) => r.idx);
+    };
+
+    const px = extractPeaks(xEdge, sh * 0.14, 18);
+    const py = extractPeaks(yEdge, sw * 0.24, 18);
+
+    const edgeCov = (fixed, a, b, isV) => {
+      const span = b - a;
+      if (span < 10) return 0;
+      const M = 28;
+      let hit = 0;
+      for (let i = 0; i < M; i++) {
+        const pos = Math.round(a + (0.04 + 0.92 * (i / (M - 1))) * span);
+        let ok = false;
+        for (let d = -1; d <= 1; d++) {
+          const c = fixed + d;
+          if (isV) {
+            if (c >= 2 && c < sw - 2) {
+              const l = luma[pos * sw + c];
+              if (Math.abs(l - luma[pos * sw + c - 2]) + Math.abs(l - luma[pos * sw + c + 2]) > 18) { ok = true; break; }
+            }
+          } else {
+            if (c >= 2 && c < sh - 2) {
+              const l = luma[c * sw + pos];
+              if (Math.abs(l - luma[(c - 2) * sw + pos]) + Math.abs(l - luma[(c + 2) * sw + pos]) > 18) { ok = true; break; }
+            }
+          }
+        }
+        if (ok) hit++;
+      }
+      return hit / M;
+    };
+
+    const scoredBoxes = [];
+    for (let i = 0; i < px.length; i++) {
+      for (let j = i + 1; j < px.length; j++) {
+        const x0 = px[i], x1 = px[j];
+        const bw = x1 - x0;
+        if (bw < sw * 0.28) continue;
+        for (let k = 0; k < py.length; k++) {
+          for (let l = k + 1; l < py.length; l++) {
+            const y0 = py[k], y1 = py[l];
+            const bh = y1 - y0;
+            if (bh < sh * 0.16) continue;
+            const areaFrac = (bw * bh) / (sw * sh);
+            if (areaFrac > 0.85 || areaFrac < 0.08) continue;
+
+            const cL = edgeCov(x0, y0, y1, true);
+            const cR = edgeCov(x1, y0, y1, true);
+            const cT = edgeCov(y0, x0, x1, false);
+            const cB = edgeCov(y1, x0, x1, false);
+            if (cL < 0.65 || cR < 0.65 || cT < 0.65 || cB < 0.65) continue;
+
+            // Reject uniform empty drop-zone boards: a piece tray has high internal texture/gradient!
+            let gradCnt = 0, tot = 0;
+            const padX = Math.max(3, Math.round(bw * 0.04));
+            const padY = Math.max(3, Math.round(bh * 0.06));
+            const stX = Math.max(1, Math.floor((bw - padX * 2) / 28));
+            const stY = Math.max(1, Math.floor((bh - padY * 2) / 18));
+            for (let yy = y0 + padY; yy < y1 - padY; yy += stY) {
+              const ro = yy * sw;
+              for (let xx = x0 + padX; xx < x1 - padX; xx += stX) {
+                tot++;
+                const g = Math.abs(luma[ro + xx] - luma[ro + xx + 1]) + Math.abs(luma[ro + xx] - luma[ro + sw + xx]);
+                if (g > 16) gradCnt++;
+              }
+            }
+            const textureRatio = tot ? gradCnt / tot : 0;
+            if (textureRatio < 0.14) continue;
+
+            const covAvg = (cL + cR + cT + cB) / 4;
+            const sc = textureRatio * 140 + covAvg * 60 + areaFrac * 40;
+            scoredBoxes.push({ x0, y0, x1, y1, sc });
+          }
+        }
+      }
+    }
+
+    scoredBoxes.sort((a, b) => b.sc - a.sc);
+
+    const rects = [];
+    const addRect = (x, y, w, h) => {
+      const rx = Math.max(0, Math.min(W - 4, Math.round(x)));
+      const ry = Math.max(0, Math.min(H - 4, Math.round(y)));
+      const rx2 = Math.max(rx + 4, Math.min(W, Math.round(x + w)));
+      const ry2 = Math.max(ry + 4, Math.min(H, Math.round(y + h)));
+      const rw = rx2 - rx, rh = ry2 - ry;
+      if (rw < 80 || rh < 60) return;
+      for (const prev of rects) {
+        const ix0 = Math.max(prev.x, rx), iy0 = Math.max(prev.y, ry);
+        const ix1 = Math.min(prev.x + prev.w, rx2), iy1 = Math.min(prev.y + prev.h, ry2);
+        const inter = Math.max(0, ix1 - ix0) * Math.max(0, iy1 - iy0);
+        const union = prev.w * prev.h + rw * rh - inter;
+        if (union > 0 && inter / union > 0.85) return;
+      }
+      rects.push({ x: rx, y: ry, w: rw, h: rh });
+    };
+
+    // Keep top 5 framed textured sub-boxes (inset by ~1.5 thumb-px to step cleanly inside the frame stroke)
+    const inset = Math.max(2, Math.round(1.2 / scale));
+    for (let i = 0; i < Math.min(5, scoredBoxes.length); i++) {
+      const b = scoredBoxes[i];
+      addRect(
+        b.x0 / scale + inset,
+        b.y0 / scale + inset,
+        (b.x1 - b.x0) / scale - inset * 2,
+        (b.y1 - b.y0) / scale - inset * 2
+      );
+    }
+
+    // 2. Dense-texture cluster finder (immune to thin-border aliasing & works on full 1920x1080 dark/light tabs!)
+    // Divides image into coarse ~12px blocks; a block is "textured" if interior pixel variance/gradient is high.
+    // Uniform empty drop-zone boards & browser backgrounds score 0, while the puzzle tray merges into 1 dense rectangle!
+    const bSize = Math.max(8, Math.round(Math.max(W, H) / 140));
+    const gw = Math.ceil(W / bSize);
+    const gh = Math.ceil(H / bSize);
+    const texGrid = new Uint8Array(gw * gh);
+    const stride = Math.max(1, Math.floor(bSize / 5));
+
+    for (let gy = 0; gy < gh; gy++) {
+      const y0 = gy * bSize;
+      const y1 = Math.min(H - 2, y0 + bSize);
+      for (let gx = 0; gx < gw; gx++) {
+        const x0 = gx * bSize;
+        const x1 = Math.min(W - 2, x0 + bSize);
+        let gradHits = 0, samples = 0;
+        for (let y = y0; y < y1; y += stride) {
+          const ro = y * W * 4;
+          const roN = (y + 1) * W * 4;
+          for (let x = x0; x < x1; x += stride) {
+            const p = ro + x * 4;
+            const pr = p + 4;
+            const pd = roN + x * 4;
+            const g = Math.abs(data[p] - data[pr]) + Math.abs(data[p + 1] - data[pr + 1]) + Math.abs(data[p + 2] - data[pr + 2]) +
+                      Math.abs(data[p] - data[pd]) + Math.abs(data[p + 1] - data[pd + 1]) + Math.abs(data[p + 2] - data[pd + 2]);
+            samples++;
+            if (g > 42) gradHits++;
+          }
+        }
+        if (samples > 0 && gradHits / samples >= 0.14) {
+          texGrid[gy * gw + gx] = 1;
+        }
+      }
+    }
+
+    // Dilate by 2 blocks (~24px) to bridge gaps between pieces in the tray without merging distant UI chrome
+    const dilG = new Uint8Array(gw * gh);
+    for (let gy = 0; gy < gh; gy++) {
+      const ya = Math.max(0, gy - 2), yb = Math.min(gh - 1, gy + 2);
+      for (let gx = 0; gx < gw; gx++) {
+        if (!texGrid[gy * gw + gx]) continue;
+        const xa = Math.max(0, gx - 2), xb = Math.min(gw - 1, gx + 2);
+        for (let ny = ya; ny <= yb; ny++) {
+          const ro = ny * gw;
+          for (let nx = xa; nx <= xb; nx++) dilG[ro + nx] = 1;
+        }
+      }
+    }
+
+    const visG = new Uint8Array(gw * gh);
+    const qG = new Int32Array(gw * gh);
+    const clusters = [];
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        const st = gy * gw + gx;
+        if (!dilG[st] || visG[st]) continue;
+        let head = 0, tail = 0;
+        visG[st] = 1; qG[tail++] = st;
+        let minX = gx, maxX = gx, minY = gy, maxY = gy, rawTex = 0;
+        while (head < tail) {
+          const cur = qG[head++];
+          const cy = (cur / gw) | 0;
+          const cx = cur - cy * gw;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+          if (texGrid[cur]) rawTex++;
+          if (cx > 0 && dilG[cur - 1] && !visG[cur - 1]) { visG[cur - 1] = 1; qG[tail++] = cur - 1; }
+          if (cx + 1 < gw && dilG[cur + 1] && !visG[cur + 1]) { visG[cur + 1] = 1; qG[tail++] = cur + 1; }
+          if (cy > 0 && dilG[cur - gw] && !visG[cur - gw]) { visG[cur - gw] = 1; qG[tail++] = cur - gw; }
+          if (cy + 1 < gh && dilG[cur + gw] && !visG[cur + gw]) { visG[cur + gw] = 1; qG[tail++] = cur + gw; }
+        }
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        const fillDensity = rawTex / Math.max(1, bw * bh);
+        if (bw >= 10 && bh >= 5 && fillDensity >= 0.12) {
+          clusters.push({ minX, maxX, minY, maxY, score: rawTex * fillDensity });
+        }
+      }
+    }
+    // Keep top clusters AND split any tall cluster by dense horizontal texture bands
+    // (cleanly separates a dense piece tray from a hollow/empty framed drop-zone board above it!)
+    clusters.sort((a, b) => b.score - a.score);
+    for (let i = 0; i < Math.min(4, clusters.length); i++) {
+      const c = clusters[i];
+      const bx0 = Math.min(gw - 1, c.minX + 1);
+      const bx1 = Math.max(bx0, c.maxX - 1);
+      const by0 = Math.min(gh - 1, c.minY + 1);
+      const by1 = Math.max(by0, c.maxY - 1);
+
+      // Compute raw texGrid density per row inside this cluster
+      const rowCnt = new Int32Array(gh);
+      let maxRow = 0;
+      for (let gy = by0; gy <= by1; gy++) {
+        let cnt = 0;
+        const ro = gy * gw;
+        for (let gx = bx0; gx <= bx1; gx++) if (texGrid[ro + gx]) cnt++;
+        rowCnt[gy] = cnt;
+        if (cnt > maxRow) maxRow = cnt;
+      }
+
+      // Extract contiguous dense horizontal bands (allow 1-block gap between piece rows,
+      // then peel off any thin outer border lines separated by a low-density padding row!)
+      const rowThr = Math.max(4, Math.floor(maxRow * 0.22));
+      const bands = [];
+      let curStart = -1, curEnd = -1;
+      for (let gy = by0; gy <= by1; gy++) {
+        if (rowCnt[gy] >= rowThr) {
+          if (curStart < 0) curStart = gy;
+          curEnd = gy;
+        } else if (curStart >= 0 && gy - curEnd > 1) {
+          if (curEnd - curStart + 1 >= 4) bands.push([curStart, curEnd]);
+          curStart = -1;
+        }
+      }
+      if (curStart >= 0 && curEnd - curStart + 1 >= 4) bands.push([curStart, curEnd]);
+
+      // Also extract strictly-separated bands (gap=0) so frame borders outside tray padding are stripped cleanly!
+      let sStart = -1, sEnd = -1;
+      for (let gy = by0; gy <= by1; gy++) {
+        if (rowCnt[gy] >= rowThr) {
+          if (sStart < 0) sStart = gy;
+          sEnd = gy;
+        } else if (sStart >= 0) {
+          if (sEnd - sStart + 1 >= 4) bands.push([sStart, sEnd]);
+          sStart = -1;
+        }
+      }
+      if (sStart >= 0 && sEnd - sStart + 1 >= 4) bands.push([sStart, sEnd]);
+
+      for (const [ty0, ty1] of bands) {
+        let tx0 = bx1, tx1 = bx0;
+        for (let gy = ty0; gy <= ty1; gy++) {
+          const ro = gy * gw;
+          for (let gx = bx0; gx <= bx1; gx++) {
+            if (texGrid[ro + gx]) {
+              if (gx < tx0) tx0 = gx;
+              if (gx > tx1) tx1 = gx;
+            }
+          }
+        }
+        if (tx1 - tx0 >= 6) {
+          const x0 = Math.max(0, tx0 * bSize - 16);
+          const y0 = Math.max(0, ty0 * bSize - 16);
+          const x1 = Math.min(W, (tx1 + 1) * bSize + 16);
+          const y1 = Math.min(H, (ty1 + 1) * bSize + 16);
+          addRect(x0, y0, x1 - x0, y1 - y0);
+        }
+      }
+
+      // Also add full cluster bbox as fallback
+      const x0 = Math.max(0, bx0 * bSize - 14);
+      const y0 = Math.max(0, by0 * bSize - 14);
+      const x1 = Math.min(W, (bx1 + 1) * bSize + 14);
+      const y1 = Math.min(H, (by1 + 1) * bSize + 14);
+      addRect(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    // Fallback bands for borderless layouts (tray below empty board or beside empty board)
+    addRect(0, H * 0.50, W, H * 0.50);
+    addRect(0, H * 0.57, W, H * 0.43);
+    addRect(W * 0.48, 0, W * 0.52, H);
+
+    return rects;
+  }
+
+  function offsetJigsawResult(det, rx, ry, rw, rh) {
+    if (!det || !det.ok || (rx === 0 && ry === 0)) return det;
+    for (const p of det.pieces) {
+      p.xL += rx;
+      p.xR += rx;
+      p.yT += ry;
+      p.yB += ry;
+      p.cx += rx;
+      p.cy += ry;
+    }
+    det.trayRect = { x: rx, y: ry, w: rw, h: rh };
+    return det;
+  }
+
+  function analyzeJigsawImage(imageData) {
+    // 1. Fast path: try full image directly (zero overhead for tightly cropped piece-tray screenshots!)
+    const fullDet = analyzeTrayCore(imageData);
+    if (isPerfectJigsawResult(fullDet)) {
+      return fullDet;
+    }
+
+    // 2. Full-screen / board+tray layout: automatically isolate framed textured piece trays and probe each!
+    const candidates = extractTrayCandidateRects(imageData);
+    let bestPerfect = null;
+    for (const r of candidates) {
+      const sub = sliceSubImageData(imageData, r.x, r.y, r.w, r.h);
+      const det = analyzeTrayCore(sub);
+      if (isPerfectJigsawResult(det)) {
+        if (!bestPerfect || det.pieces.length > bestPerfect.det.pieces.length) {
+          bestPerfect = { det, rect: r };
+        }
+      }
+    }
+
+    if (bestPerfect) {
+      const { det, rect } = bestPerfect;
+      return offsetJigsawResult(det, rect.x, rect.y, rect.w, rect.h);
+    }
+
+    return fullDet;
   }
 
   return {

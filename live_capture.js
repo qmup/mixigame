@@ -9,8 +9,7 @@
 
   const els = {
     toggleBtn: document.getElementById('liveToggleBtn'),
-    pipBtn: document.getElementById('livePipBtn'),
-    snapBtn: document.getElementById('liveSnapBtn'),
+    redetectBtn: document.getElementById('liveRedetectBtn'),
     pauseBtn: document.getElementById('livePauseBtn'),
     cropBtn: document.getElementById('liveCropBtn'),
     autoGameCheck: document.getElementById('liveAutoGameCheck'),
@@ -28,6 +27,8 @@
     timer: null,
     paused: false,
     busy: false,
+    stopping: false,
+    pendingPipRetry: false,
     intervalMs: 450,
     autoGameDetect: !els.autoGameCheck || els.autoGameCheck.checked,
     prevSig: null,
@@ -139,7 +140,7 @@
     return frameCanvas;
   }
 
-  // --- Start / Stop Screen Capture ---
+  // --- Unified Start / Stop Screen Capture + Always-On-Top Floating PiP ---
 
   async function startCapture() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -156,20 +157,30 @@
         audio: false
       });
 
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      video.muted = true;
-      video.playsInline = true;
-      await video.play();
-
       state.stream = stream;
-      state.video = video;
       state.paused = false;
       state.prevSig = null;
       state.lastSolvedSig = null;
       state.stableHits = 0;
       state.autoPausedOnce = false;
       state.autoRoiHint = null;
+      state.pendingPipRetry = false;
+
+      // Immediately open PiP right after getDisplayMedia resolves (before awaiting video.play)
+      // to preserve Chrome transient user activation so Live + PiP open together in 1 click!
+      const pipOpened = await openFloatingHud(true);
+
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      video.playsInline = true;
+      await video.play();
+      if (!state.stream) {
+        // User already closed PiP while video was starting
+        video.srcObject = null;
+        return;
+      }
+      state.video = video;
 
       const track = stream.getVideoTracks()[0];
       if (track) {
@@ -177,40 +188,96 @@
       }
 
       updateToolbarUI();
-      setStatus('🔴 Đang theo dõi màn hình · Chờ khung ổn định...', 'active');
+      if (!pipOpened) {
+        armPendingPipRetry();
+        setStatus('🔴 Live đã bật · Bấm bất kỳ đâu trên trang (hoặc thanh này) để mở cửa sổ PiP nổi', 'warning');
+      } else {
+        setStatus('🔴 Đang bật Live + PiP · Chờ phát hiện màn chơi...', 'active');
+      }
       restartPollTimer();
-      // Immediate first check after 300ms
-      setTimeout(() => tick(true), 300);
+      // Immediate first check after 280ms
+      setTimeout(() => tick(true, false), 280);
     } catch (err) {
       if (err && err.name === 'NotAllowedError') {
         setStatus('Đã hủy chọn cửa sổ chia sẻ màn hình.', 'idle');
       } else {
-        setStatus(`Không thể bật Live Capture: ${err ? err.message : 'Lỗi không rõ'}`, 'error');
+        setStatus(`Không thể bật Live + PiP: ${err ? err.message : 'Lỗi không rõ'}`, 'error');
       }
     }
   }
 
+  function armPendingPipRetry() {
+    state.pendingPipRetry = true;
+    const retry = async () => {
+      if (!state.pendingPipRetry || !state.stream) return;
+      state.pendingPipRetry = false;
+      const ok = await openFloatingHud(false);
+      if (ok && state.stream) {
+        setStatus('🔴 Đang bật Live + PiP · Đang theo dõi màn chơi...', 'active');
+      }
+    };
+    window.addEventListener('pointerdown', retry, { once: true, capture: true });
+    window.addEventListener('keydown', retry, { once: true, capture: true });
+  }
+
+  function closeFloatingHudOnly() {
+    if (state.docPipWin && !state.docPipWin.closed) {
+      try { state.docPipWin.close(); } catch (_) {}
+    }
+    state.docPipWin = null;
+    state.docPipRefs = null;
+    if (document.pictureInPictureElement) {
+      try { document.exitPictureInPicture(); } catch (_) {}
+    }
+  }
+
   function stopCapture() {
-    if (state.timer) {
-      clearInterval(state.timer);
-      state.timer = null;
+    if (state.stopping) return;
+    state.stopping = true;
+    try {
+      state.pendingPipRetry = false;
+      if (state.timer) {
+        clearInterval(state.timer);
+        state.timer = null;
+      }
+      stopCropPreview();
+      if (state.stream) {
+        state.stream.getTracks().forEach((t) => t.stop());
+        state.stream = null;
+      }
+      if (state.video) {
+        state.video.srcObject = null;
+        state.video = null;
+      }
+      closeFloatingHudOnly();
+      state.prevSig = null;
+      state.lastSolvedSig = null;
+      state.paused = false;
+      state.autoPausedOnce = false;
+      state.autoRoiHint = null;
+      updateToolbarUI();
+      setStatus('Live + PiP đang tắt · Bấm "Bật Live + PiP" để chọn tab game và tự mở cửa sổ gợi ý nổi', 'idle');
+    } finally {
+      state.stopping = false;
     }
-    stopCropPreview();
-    if (state.stream) {
-      state.stream.getTracks().forEach((t) => t.stop());
-      state.stream = null;
-    }
-    if (state.video) {
-      state.video.srcObject = null;
-      state.video = null;
-    }
-    state.prevSig = null;
-    state.lastSolvedSig = null;
-    state.paused = false;
-    state.autoPausedOnce = false;
+  }
+
+  function redetectGame() {
+    if (!state.stream) return;
     state.autoRoiHint = null;
+    state.lastSolvedSig = null;
+    state.autoPausedOnce = false;
+    state.paused = false;
+    state.stableHits = 0;
+    const g = getActiveGameObj();
+    if (g && typeof g.onLiveReset === 'function') g.onLiveReset();
     updateToolbarUI();
-    setStatus('Live Capture đang tắt · Bấm "Bật Live Capture" để theo dõi cửa sổ game tự động', 'idle');
+    if (state.docPipRefs) {
+      state.docPipRefs.headline.textContent = '🔍 Đang nhận diện lại game...';
+      state.docPipRefs.subline.textContent = 'Đang quét toàn bộ khung hình cho cả 6 trò chơi';
+    }
+    setStatus('🔍 Đang nhận diện lại game trong tab...', 'active');
+    tick(true, true);
   }
 
   function restartPollTimer() {
@@ -223,7 +290,7 @@
     state.timer = setInterval(() => tick(false), ms);
   }
 
-  async function tick(forceSnap = false) {
+  async function tick(forceSnap = false, forceRedetect = false) {
     if (!state.stream || state.busy) return;
     if (!forceSnap && state.paused) return;
 
@@ -321,14 +388,15 @@
         if (!window.PuzzleAutoDetect) return null;
         const fullImgData = frameCtx.getImageData(0, 0, canvas.width, canvas.height);
         const hintRect = (
+          !forceRedetect &&
           state.autoRoiHint &&
           state.autoRoiHint.srcW === canvas.width &&
           state.autoRoiHint.srcH === canvas.height
         ) ? state.autoRoiHint.region : null;
 
-        if (state.autoGameDetect) {
+        if (state.autoGameDetect || forceRedetect) {
           return window.PuzzleAutoDetect.detectGameAndRegion(fullImgData, {
-            preferredGameId: curGameId,
+            preferredGameId: forceRedetect ? null : curGameId,
             hintRect
           });
         }
@@ -434,7 +502,11 @@
         }
         if (!unchanged) refreshHud();
       } else if (forceSnap) {
-        setStatus('⚠️ Không nhận diện được bàn cờ trong tab hiện tại (hãy đảm bảo màn chơi hiển thị rõ hoặc dùng "✂️ Cắt vùng game")', 'warning');
+        if (state.docPipRefs) {
+          state.docPipRefs.headline.textContent = '⚠️ Chưa nhận diện được game';
+          state.docPipRefs.subline.textContent = 'Hãy đảm bảo màn chơi hiển thị rõ rồi bấm "Detect lại game"';
+        }
+        setStatus('⚠️ Không nhận diện được bàn cờ trong tab hiện tại (bấm "🔍 Detect lại" hoặc dùng "✂️ Cắt vùng game")', 'warning');
       } else {
         setStatus('🔴 Đang theo dõi tab · Chờ bàn cờ hợp lệ...', 'active');
       }
@@ -529,21 +601,12 @@
     });
   }
 
-  // --- Always-On-Top Floating Picture-in-Picture HUD ---
+  // --- Always-On-Top Floating Picture-in-Picture HUD (coupled with Live Capture) ---
 
-  async function toggleFloatingHud() {
-    // Close if already open
-    if (state.docPipWin && !state.docPipWin.closed) {
-      state.docPipWin.close();
-      state.docPipWin = null;
-      state.docPipRefs = null;
-      updateToolbarUI();
-      return;
-    }
-    if (document.pictureInPictureElement) {
-      try { await document.exitPictureInPicture(); } catch (_) {}
-      updateToolbarUI();
-      return;
+  async function openFloatingHud(silent = false) {
+    if ((state.docPipWin && !state.docPipWin.closed) || document.pictureInPictureElement) {
+      refreshHud();
+      return true;
     }
 
     // Prefer Document Picture-in-Picture (Chrome/Edge 116+) for real interactive Always-On-Top HUD!
@@ -554,20 +617,20 @@
           height: 480
         });
         setupDocumentPipWindow(pipWin);
-        return;
+        return true;
       } catch (err) {
         // Fallback cleanly to video PiP below
       }
     }
 
     // Universal fallback: Canvas captureStream -> video.requestPictureInPicture() (Safari & older Chrome)
-    await openVideoPipFallback();
+    return openVideoPipFallback(silent);
   }
 
   function setupDocumentPipWindow(pipWin) {
     state.docPipWin = pipWin;
     const doc = pipWin.document;
-    doc.title = 'Puzzle Bot — Gợi ý nổi';
+    doc.title = 'Puzzle Bot — Gợi ý tối ưu';
 
     const style = doc.createElement('style');
     style.textContent = `
@@ -586,39 +649,34 @@
         padding: 8px 10px; text-align: center;
       }
       .headline { font-size: 1.02rem; font-weight: 800; color: #ffffff; }
-      .subline { font-size: 0.78rem; color: #9ec5db; margin-top: 3px; }
+      .subline { font-size: 0.78rem; color: #9ec5db; margin-top: 3px; line-height: 1.3; }
       .stage {
         flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
         background: #06141d; border: 1px solid rgba(125,211,252,0.2); border-radius: 10px; overflow: hidden; padding: 4px;
       }
       canvas { max-width: 100%; max-height: 100%; object-fit: contain; display: block; border-radius: 6px; }
-      .controls { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+      .controls { display: flex; align-items: center; justify-content: center; }
       button {
-        background: #0f2c3d; color: #eaf6ff; border: 1px solid rgba(125,211,252,0.35);
-        border-radius: 7px; padding: 5px 10px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+        width: 100%;
+        background: #0f2c3d; color: #eaf6ff; border: 1px solid rgba(125,211,252,0.4);
+        border-radius: 8px; padding: 7px 12px; font-size: 0.84rem; font-weight: 700; cursor: pointer;
       }
-      button:hover { background: #164159; border-color: #22d3ee; }
-      button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-      .step { font-size: 0.8rem; font-weight: 700; color: #22d3ee; min-width: 48px; text-align: center; }
+      button:hover { background: #164159; border-color: #22d3ee; color: #ffffff; }
     `;
     doc.head.appendChild(style);
 
     doc.body.innerHTML = `
       <div class="top">
         <span class="title" id="pipTitle">Puzzle Bot</span>
-        <span class="pill" id="pipBadge">Ghim nổi</span>
+        <span class="pill live" id="pipBadge">🔴 LIVE</span>
       </div>
       <div class="callout">
-        <div class="headline" id="pipHeadline">Đang chờ dữ liệu...</div>
-        <div class="subline" id="pipSubline">Hãy bật Live Capture hoặc dán ảnh</div>
+        <div class="headline" id="pipHeadline">Đang nhận diện game...</div>
+        <div class="subline" id="pipSubline">Tự động nhận diện trò chơi &amp; hiển thị cách tối ưu nhất</div>
       </div>
       <div class="stage"><canvas id="pipCanvas"></canvas></div>
       <div class="controls">
-        <button id="pipPrev">◀ Trước</button>
-        <span class="step" id="pipStep"></span>
-        <button id="pipNext" class="primary">Tiếp ▶</button>
-        <button id="pipAction" style="display:none;"></button>
-        <button id="pipSnap">📸 Quét</button>
+        <button id="pipRedetect">🔍 Detect lại game</button>
       </div>
     `;
 
@@ -628,49 +686,32 @@
       headline: doc.getElementById('pipHeadline'),
       subline: doc.getElementById('pipSubline'),
       canvas: doc.getElementById('pipCanvas'),
-      prev: doc.getElementById('pipPrev'),
-      next: doc.getElementById('pipNext'),
-      step: doc.getElementById('pipStep'),
-      action: doc.getElementById('pipAction'),
-      snap: doc.getElementById('pipSnap')
+      redetect: doc.getElementById('pipRedetect')
     };
 
-    state.docPipRefs.prev.addEventListener('click', () => {
-      const g = getActiveGameObj();
-      const s = g && g.getHudSnapshot();
-      if (s && s.prevStep) s.prevStep();
-    });
-    state.docPipRefs.next.addEventListener('click', () => {
-      const g = getActiveGameObj();
-      const s = g && g.getHudSnapshot();
-      if (s && s.nextStep) s.nextStep();
-    });
-    state.docPipRefs.action.addEventListener('click', () => {
-      const g = getActiveGameObj();
-      const s = g && g.getHudSnapshot();
-      if (s && typeof s.onAction === 'function') s.onAction();
-    });
-    state.docPipRefs.snap.addEventListener('click', () => {
-      if (state.stream) {
-        state.autoPausedOnce = false;
-        tick(true);
-      }
+    state.docPipRefs.redetect.addEventListener('click', () => {
+      redetectGame();
     });
 
+    // Closing PiP automatically stops Live Capture (unified toggle!)
     pipWin.addEventListener('pagehide', () => {
       state.docPipWin = null;
       state.docPipRefs = null;
-      updateToolbarUI();
+      if (!state.stopping && state.stream) {
+        stopCapture();
+      } else {
+        updateToolbarUI();
+      }
     });
 
     updateToolbarUI();
     refreshHud();
   }
 
-  async function openVideoPipFallback() {
+  async function openVideoPipFallback(silent = false) {
     if (!document.pictureInPictureEnabled) {
-      setStatus('Trình duyệt không hỗ trợ cửa sổ nổi Picture-in-Picture.', 'warning');
-      return;
+      if (!silent) setStatus('Trình duyệt không hỗ trợ cửa sổ nổi Picture-in-Picture.', 'warning');
+      return false;
     }
     try {
       if (!state.videoPipCanvas) {
@@ -690,15 +731,25 @@
         v.style.pointerEvents = 'none';
         document.body.appendChild(v);
         v.srcObject = state.videoPipCanvas.captureStream(5);
-        v.addEventListener('leavepictureinpicture', () => updateToolbarUI());
+        v.addEventListener('leavepictureinpicture', () => {
+          if (!state.stopping && state.stream) {
+            stopCapture();
+          } else {
+            updateToolbarUI();
+          }
+        });
         state.videoPipEl = v;
       }
       await state.videoPipEl.play();
       await state.videoPipEl.requestPictureInPicture();
       updateToolbarUI();
       refreshHud();
+      return true;
     } catch (err) {
-      setStatus(`Không thể mở cửa sổ nổi: ${err ? err.message : 'Trình duyệt chặn PiP'}`, 'warning');
+      if (!silent) {
+        setStatus(`Không thể mở cửa sổ nổi: ${err ? err.message : 'Trình duyệt chặn PiP'}`, 'warning');
+      }
+      return false;
     }
   }
 
@@ -757,18 +808,9 @@
       r.title.textContent = snap ? snap.title : 'Puzzle Bot';
       r.badge.textContent = state.stream ? (state.paused ? '⏸ Tạm dừng' : '🔴 LIVE') : '📌 Đã ghim';
       r.badge.className = 'pill' + (state.stream && !state.paused ? ' live' : '');
-      r.headline.textContent = snap ? snap.headline : 'Đang chờ dữ liệu...';
+      r.headline.textContent = snap ? snap.headline : 'Đang chờ nhận diện game...';
       r.subline.textContent = snap ? snap.subline : '';
-      r.prev.style.display = snap && snap.canStep ? '' : 'none';
-      r.next.style.display = snap && snap.canStep ? '' : 'none';
-      r.step.style.display = snap && snap.canStep ? '' : 'none';
-      r.step.textContent = snap ? snap.stepText : '';
-      if (r.action) {
-        const hasAction = Boolean(snap && snap.actionLabel && typeof snap.onAction === 'function');
-        r.action.style.display = hasAction ? '' : 'none';
-        if (hasAction) r.action.textContent = snap.actionLabel;
-      }
-      r.snap.style.display = state.stream ? '' : 'none';
+      r.redetect.style.display = state.stream ? '' : 'none';
 
       if (snap && snap.canvasEl && snap.canvasEl.width > 0 && snap.canvasEl.height > 0) {
         r.canvas.width = snap.canvasEl.width;
@@ -786,18 +828,13 @@
 
   function updateToolbarUI() {
     const running = Boolean(state.stream);
-    const pipOpen = Boolean((state.docPipWin && !state.docPipWin.closed) || document.pictureInPictureElement);
 
     if (els.toggleBtn) {
-      els.toggleBtn.textContent = running ? '⏹ Dừng Capture' : '📺 Bật Live Capture';
+      els.toggleBtn.textContent = running ? '⏹ Tắt Live + PiP' : '📺 Bật Live + PiP';
       els.toggleBtn.classList.toggle('btn-danger-active', running);
       els.toggleBtn.classList.toggle('btn-primary', !running);
     }
-    if (els.pipBtn) {
-      els.pipBtn.textContent = pipOpen ? '✕ Đóng cửa sổ nổi' : '📌 Ghim cửa sổ nổi';
-      els.pipBtn.classList.toggle('btn-warning-active', pipOpen);
-    }
-    if (els.snapBtn) els.snapBtn.disabled = !running;
+    if (els.redetectBtn) els.redetectBtn.disabled = !running;
     if (els.pauseBtn) {
       els.pauseBtn.disabled = !running;
       els.pauseBtn.textContent = state.paused ? '▶ Tiếp tục quét' : '⏸ Tạm dừng quét';
@@ -813,13 +850,9 @@
       else startCapture();
     });
   }
-  if (els.pipBtn) {
-    els.pipBtn.addEventListener('click', () => toggleFloatingHud());
-  }
-  if (els.snapBtn) {
-    els.snapBtn.addEventListener('click', () => {
-      state.autoPausedOnce = false;
-      tick(true);
+  if (els.redetectBtn) {
+    els.redetectBtn.addEventListener('click', () => {
+      redetectGame();
     });
   }
   if (els.pauseBtn) {
@@ -915,7 +948,7 @@
     refreshHud,
     startCapture,
     stopCapture,
-    toggleFloatingHud,
+    redetectGame,
     setIntervalMs,
     isRunning: () => Boolean(state.stream)
   };

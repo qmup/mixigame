@@ -572,35 +572,23 @@
 
   if (window.PuzzleHub) {
     window.PuzzleHub.games.game4 = {
-      name: '🔮 Line 98',
+      name: '🔮 Bi Màu 98',
       autoContinuous: true,
       analyzeFromCanvas: (canvas, opts) => analyzeAndSolve(canvas, Boolean(opts && opts.isLive)),
       getHudSnapshot: () => {
-        const mv = getSelectedMove();
+        const mv = (state.result && state.result.moves && state.result.moves.length) ? state.result.moves[0] : null;
         let headline = 'Chưa có gợi ý';
-        let subline = 'Hãy bật Live Capture hoặc dán ảnh Line 98';
+        let subline = 'Hãy bật Live + PiP hoặc dán ảnh Bi Màu 98';
         if (mv) {
           const col = COLORS[mv.color];
           headline = `${col.name}: (${mv.fromR + 1}, ${mv.fromC + 1}) → (${mv.toR + 1}, ${mv.toC + 1})`;
           subline = mv.reason;
         }
         return {
-          title: '🔮 Line 98',
+          title: '🔮 Bi Màu 98',
           headline,
           subline,
-          canvasEl: els.boardCanvas,
-          canStep: Boolean(state.result && state.result.moves.length > 1),
-          stepText: mv ? `#${mv.rank}/${state.result.moves.length}` : '',
-          prevStep: () => {
-            if (!state.result || !state.result.moves.length) return;
-            state.selectedRank = (state.selectedRank - 1 + state.result.moves.length) % state.result.moves.length;
-            updateSelectionUI();
-          },
-          nextStep: () => {
-            if (!state.result || !state.result.moves.length) return;
-            state.selectedRank = (state.selectedRank + 1) % state.result.moves.length;
-            updateSelectionUI();
-          }
+          canvasEl: els.boardCanvas
         };
       }
     };

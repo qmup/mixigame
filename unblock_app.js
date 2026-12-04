@@ -718,31 +718,31 @@
 
   if (window.PuzzleHub) {
     window.PuzzleHub.games.game3 = {
-      name: '🟥 Unblock Matrix',
+      name: '🟥 Mở Đường',
       autoContinuous: true,
       analyzeFromCanvas: (canvas, opts) => analyzeImageAndSolve(canvas, Boolean(opts && opts.isLive)),
       getHudSnapshot: () => {
-        const mv = getActiveMove();
-        const total = state.solution ? state.solution.moves.length : 0;
+        const moves = state.solution ? state.solution.moves : [];
+        const total = moves.length;
+        const mv = total > 0 ? moves[0] : null;
         let headline = 'Chưa có lời giải';
-        let subline = 'Hãy bật Live Capture hoặc dán ảnh Unblock Matrix';
+        let subline = 'Hãy bật Live + PiP hoặc dán ảnh Mở Đường';
         if (mv) {
           const b = state.baseBlocks[mv.blockIdx];
           headline = `Khối ${mv.blockLabel} (${b.colorName}) ${mv.dirArrow} ${mv.dirText} ${mv.distance} ô`;
-          subline = `Bước ${mv.step} / ${total} · Tối ưu ngắn nhất`;
+          const preview = moves.slice(1, 5).map((m) => `${m.blockLabel}${m.dirArrow}${m.distance}`).join(' · ');
+          subline = preview
+            ? `Tối ưu ${total} bước · Tiếp: ${preview}`
+            : `Tối ưu ${total} bước · Trượt ra EXIT`;
         } else if (state.solution) {
-          headline = `🎉 Đã thoát EXIT (${total} bước)!`;
+          headline = '🎉 Đã thoát EXIT!';
           subline = 'Bàn cờ đã hoàn thành';
         }
         return {
-          title: '🟥 Unblock Matrix',
+          title: '🟥 Mở Đường',
           headline,
           subline,
-          canvasEl: els.boardCanvas,
-          canStep: total > 0,
-          stepText: total > 0 ? `${Math.min(state.stepIdx, total)}/${total}` : '',
-          prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updateUI(); } },
-          nextStep: () => { stopAutoPlay(); if (state.solution && state.stepIdx < total) { state.stepIdx++; updateUI(); } }
+          canvasEl: els.boardCanvas
         };
       }
     };

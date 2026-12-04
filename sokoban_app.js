@@ -925,7 +925,7 @@
 
   if (window.PuzzleHub && window.PuzzleHub.games) {
     window.PuzzleHub.games.game5 = {
-      name: 'Đẩy Thùng',
+      name: '📦 Đẩy Thùng',
       autoContinuous: true,
       analyzeFromCanvas: (canvas, opts) => analyzeImageAndSolve(canvas, Boolean(opts && opts.isLive)),
       getHudSnapshot: () => {
@@ -933,39 +933,34 @@
           return {
             title: '📦 Đẩy Thùng',
             headline: 'Chưa có màn chơi',
-            subline: 'Bật Live Capture hoặc dán ảnh Đẩy Thùng',
-            canStep: false,
-            stepText: '',
+            subline: 'Hãy bật Live + PiP hoặc dán ảnh Đẩy Thùng',
             canvasEl: els.boardCanvas
           };
         }
         const total = state.solution.totalSteps;
-        if (state.stepIdx >= total) {
+        const groups = state.solution.groupedMoves || [];
+        if (total === 0 || groups.length === 0) {
           return {
             title: '📦 Đẩy Thùng',
             headline: '🎉 Hoàn thành!',
-            subline: `Tổng ${total} bước · ${state.solution.totalPushes} lần đẩy`,
-            canStep: total > 0,
-            stepText: `${total}/${total}`,
-            prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updatePlaybackUI(); } },
-            nextStep: () => {},
+            subline: 'Tất cả thùng đã vào đích',
             canvasEl: els.boardCanvas
           };
         }
-        const m = state.solution.moves[state.stepIdx];
-        const g = findGroupForStep(m.step);
-        const remInGroup = g ? (g.endStep - m.step + 1) : 1;
-        const headline = m.isPush
-          ? `${m.arrow} ĐẨY ${m.dirText.toUpperCase()} ×${remInGroup}`
-          : `${m.arrow} Đi ${m.dirText} ×${remInGroup}`;
+        const g0 = groups[0];
+        const headline = g0.isPush
+          ? `${g0.arrow} ĐẨY ${g0.dirText.toUpperCase()} ×${g0.count}`
+          : `${g0.arrow} Đi ${g0.dirText} ×${g0.count}`;
+        const seqPreview = groups
+          .slice(1, 6)
+          .map((g) => `${g.arrow}${g.isPush ? 'Đ' : ''}×${g.count}`)
+          .join(' · ');
         return {
           title: '📦 Đẩy Thùng',
           headline,
-          subline: `Bước ${m.step}/${total} · Tổng ${state.solution.totalPushes} đẩy`,
-          canStep: true,
-          stepText: `${state.stepIdx}/${total}`,
-          prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updatePlaybackUI(); } },
-          nextStep: () => { stopAutoPlay(); if (state.stepIdx < total) { state.stepIdx++; updatePlaybackUI(); } },
+          subline: seqPreview
+            ? `Tối ưu ${total} bước · Tiếp: ${seqPreview}`
+            : `Tối ưu ${total} bước · ${state.solution.totalPushes} lần đẩy`,
           canvasEl: els.boardCanvas
         };
       }

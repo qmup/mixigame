@@ -244,6 +244,7 @@
     // 4. Auto-detect grid dimensions (R, C) unless explicitly overridden
     let R = options.rows || 0;
     let C = options.cols || 0;
+    let bestSeamScore = 0;
 
     if (!R || !C) {
       let bestRC = null;
@@ -298,6 +299,7 @@
         const sc = seamSc - sqErr * 300;
         if (sc > bestSc) {
           bestSc = sc;
+          bestSeamScore = seamSc;
           bestRC = [candR, candC];
         }
       }
@@ -405,6 +407,32 @@
       warnings.push(`Số thùng (${boxCount}) khác số đích (${goalCount}). Hãy bấm thêm/sửa đích hoặc thùng trên bàn cờ.`);
     }
 
+    // Structural enclosure check: real Sokoban levels enclose player & boxes inside brick walls on all 4 sides
+    let enclosedOk = true;
+    const isEnclosed = (rr, cc) => {
+      if (rr <= 0 || rr >= R - 1 || cc <= 0 || cc >= C - 1) return false;
+      let up = false, dn = false, lt = false, rt = false;
+      for (let y = rr - 1; y >= 0; y--) if (grid[y][cc] === '#') { up = true; break; }
+      for (let y = rr + 1; y < R; y++) if (grid[y][cc] === '#') { dn = true; break; }
+      for (let x = cc - 1; x >= 0; x--) if (grid[rr][x] === '#') { lt = true; break; }
+      for (let x = cc + 1; x < C; x++) if (grid[rr][x] === '#') { rt = true; break; }
+      return up && dn && lt && rt;
+    };
+    let borderCells = 0, borderWalls = 0;
+    for (let r = 0; r < R; r++) {
+      for (let c = 0; c < C; c++) {
+        const chT = grid[r][c];
+        if (r === 0 || r === R - 1 || c === 0 || c === C - 1) {
+          borderCells++;
+          if (chT === '#') borderWalls++;
+        }
+        if (chT === '@' || chT === '+' || chT === '$' || chT === '*' || chT === '.') {
+          if (!isEnclosed(r, c)) enclosedOk = false;
+        }
+      }
+    }
+    const borderWallRatio = borderCells ? borderWalls / borderCells : 0;
+
     return {
       ok: true,
       rows: R,
@@ -417,6 +445,9 @@
       playerCount,
       playerPos,
       inferredPlayerOnGoal,
+      seamScore: bestSeamScore,
+      borderWallRatio,
+      enclosedOk,
       warnings
     };
   }

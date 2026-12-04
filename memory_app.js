@@ -15,7 +15,6 @@
     showThumbsCheck: document.getElementById('memShowThumbsCheck'),
     newGameBtn: document.getElementById('memNewGameBtn'),
     quickLiveBtn: document.getElementById('memQuickLiveBtn'),
-    quickPipBtn: document.getElementById('memQuickPipBtn'),
     statusBanner: document.getElementById('memStatusBanner'),
     workspace: document.getElementById('memWorkspace'),
     sourceCanvas: document.getElementById('memSourceCanvas'),
@@ -825,12 +824,6 @@
       if (window.LiveCapture && window.LiveCapture.startCapture) window.LiveCapture.startCapture();
     });
   }
-  if (els.quickPipBtn) {
-    els.quickPipBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (window.LiveCapture && window.LiveCapture.toggleFloatingHud) window.LiveCapture.toggleFloatingHud();
-    });
-  }
 
   // Initial palette render
   renderPalette();
@@ -848,12 +841,8 @@
         return {
           title: `🃏 Lật Thẻ (${state.tracker.cols}×${state.tracker.rows})`,
           headline: rec ? rec.headline : 'Sẵn sàng ghi nhớ thẻ',
-          subline: rec ? rec.subline : 'Bật Live Capture và chọn cửa sổ game Lật Thẻ',
-          canvasEl: els.boardCanvas,
-          canStep: false,
-          stepText: '',
-          actionLabel: '🔄 Ván mới',
-          onAction: () => resetMemoryBoard()
+          subline: rec ? rec.subline : 'Bật Live + PiP và chọn cửa sổ game Lật Thẻ',
+          canvasEl: els.boardCanvas
         };
       }
     };

@@ -745,36 +745,33 @@
     }
   });
 
-  // Register Water Sort with PuzzleHub for Live Capture & Floating PiP HUD
+  // Register Rót Nước with PuzzleHub for Live Capture & Floating PiP HUD
   hub.games.game2 = {
-    name: '🧪 Water Sort',
+    name: '🧪 Rót Nước',
     autoContinuous: true,
     analyzeFromCanvas: (canvas, opts) => analyzeFromCanvas(canvas, Boolean(opts && opts.isLive)),
     getHudSnapshot: () => {
-      const mv = getActiveMove();
-      const total = state.solution ? state.solution.moves.length : 0;
+      const moves = state.solution ? state.solution.moves : [];
+      const total = moves.length;
+      const mv = total > 0 ? moves[0] : null;
       let headline = 'Chưa có lời giải';
-      let subline = 'Hãy bật Live Capture hoặc dán ảnh Water Sort';
+      let subline = 'Hãy bật Live + PiP hoặc dán ảnh Rót Nước';
       if (mv) {
         const col = getColorInfo(mv.color);
         headline = `Ống ${mv.from + 1} → Ống ${mv.to + 1} (${mv.amount}× ${col.name})`;
-        subline = `Bước ${state.stepIdx + 1} / ${total} · Tối ưu ngắn nhất`;
-      } else if (state.solution && total > 0) {
-        headline = `🎉 Hoàn thành sau ${total} bước!`;
-        subline = 'Tất cả các ống đã gom đủ 1 màu';
+        const preview = moves.slice(1, 4).map((m) => `${m.from + 1}→${m.to + 1}`).join(' · ');
+        subline = preview
+          ? `Tối ưu ${total} bước · Tiếp: ${preview}`
+          : `Tối ưu ${total} bước · Nước cuối cùng`;
       } else if (state.solution && total === 0) {
         headline = '🎉 Đã giải xong!';
         subline = 'Các ống đã đồng màu';
       }
       return {
-        title: '🧪 Water Sort',
+        title: '🧪 Rót Nước',
         headline,
         subline,
-        canvasEl: els.previewCanvas,
-        canStep: total > 0,
-        stepText: total > 0 ? `${Math.min(state.stepIdx, total)}/${total}` : '',
-        prevStep: () => { stopAutoPlay(); if (state.stepIdx > 0) { state.stepIdx--; updatePlaybackUI(); } },
-        nextStep: () => { stopAutoPlay(); if (state.solution && state.stepIdx < total) { state.stepIdx++; updatePlaybackUI(); } }
+        canvasEl: els.previewCanvas
       };
     }
   };
