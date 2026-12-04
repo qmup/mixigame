@@ -2,7 +2,7 @@
   'use strict';
 
   const COLORS = Line98Vision.COLORS;
-  const COLOR_KEYS = ['Y', 'P', 'O', 'B', 'G', 'R', 'C', 'K'];
+  const COLOR_KEYS = ['Y', 'P', 'O', 'B', 'G', 'R', 'W', 'C', 'K'];
 
   const els = {
     dropzone: document.getElementById('l98Dropzone'),
@@ -117,7 +117,7 @@
 
     els.dropzone.classList.add('compact');
     els.workspace.classList.remove('hidden');
-    els.diagBadge.textContent = `${det.bigCount} bóng lớn · ${det.smallCount} bóng nhỏ`;
+    els.diagBadge.textContent = `${det.bigCount} bóng lớn · ${det.smallCount} bóng nhỏ (sắp mọc)`;
 
     renderPalette();
 
@@ -141,7 +141,7 @@
 
   function runSolver() {
     if (!state.bigGrid) return;
-    els.diagBadge.textContent = `${countGrid(state.bigGrid)} bóng lớn · ${countGrid(state.smallGrid)} bóng nhỏ`;
+    els.diagBadge.textContent = `${countGrid(state.bigGrid)} bóng lớn · ${countGrid(state.smallGrid)} bóng nhỏ (sắp mọc)`;
 
     const res = Line98Solver.findBestMoves(state.bigGrid, state.smallGrid, {
       colors: COLORS,
@@ -299,6 +299,26 @@
       ctx.fillText(String(i + 1), Math.max(2, x0 - fs * 0.7) + fs * 0.6, y0 + (i + 0.5) * ch);
     }
 
+    // Mark detected small preview balls on source screenshot so it is clear they are upcoming spawns (not movable)
+    if (state.smallGrid) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = Math.max(2, Math.round(cw * 0.03));
+      for (let r = 0; r < state.N; r++) {
+        for (let c = 0; c < state.N; c++) {
+          const sCol = state.smallGrid[r][c];
+          if (!sCol || !COLORS[sCol]) continue;
+          const cx = x0 + (c + 0.5) * cw;
+          const cy = y0 + (r + 0.5) * ch;
+          ctx.strokeStyle = COLORS[sCol].hex;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.min(cw, ch) * 0.28, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
     const mv = getSelectedMove();
     if (mv) {
       drawPathOverlay(ctx, mv.path, x0, y0, cw, ch, COLORS[mv.color].hex);
@@ -328,10 +348,11 @@
       ctx.restore();
     }
 
+    const isWhite = colInfo.id === 'W';
     const grad = ctx.createRadialGradient(cx - r * 0.32, cy - r * 0.35, r * 0.1, cx, cy, r);
     grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.28, colInfo.hex);
-    grad.addColorStop(1, '#091522');
+    grad.addColorStop(isWhite ? 0.55 : 0.28, colInfo.hex);
+    grad.addColorStop(1, isWhite ? '#64748b' : '#091522');
 
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -343,7 +364,7 @@
     ctx.stroke();
 
     if (!isSmall && colInfo.symbol) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillStyle = isWhite ? 'rgba(30, 41, 59, 0.85)' : 'rgba(255, 255, 255, 0.85)';
       ctx.font = `700 ${Math.round(r * 0.95)}px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -364,7 +385,7 @@
     const mv = getSelectedMove();
     const showNext = els.previewNextCheck.checked && mv && mv.nextBigGrid;
     const bigToDraw = showNext ? mv.nextBigGrid : state.bigGrid;
-    const smallToDraw = showNext ? null : state.smallGrid;
+    const smallToDraw = showNext ? (mv.clearedNow >= 5 ? state.smallGrid : null) : state.smallGrid;
 
     // Axis numbers (1..9)
     ctx.fillStyle = '#7dd3fc';
@@ -541,8 +562,10 @@
     const mv = getSelectedMove();
     if (!mv || !mv.nextBigGrid) return;
     state.bigGrid = cloneGrid(mv.nextBigGrid);
-    // Clear grown small balls (next spawn is random until next screenshot is pasted)
-    state.smallGrid = Array.from({ length: state.N }, () => new Array(state.N).fill(null));
+    // Keep small balls if turn cleared a 5-line (they don't grow on clearing turns); otherwise clear grown previews
+    if (mv.clearedNow < 5) {
+      state.smallGrid = Array.from({ length: state.N }, () => new Array(state.N).fill(null));
+    }
     els.previewNextCheck.checked = false;
     runSolver();
   });

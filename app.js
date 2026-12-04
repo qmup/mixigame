@@ -16,7 +16,7 @@
   }
   hub.notifyHudUpdate = notifyHudUpdate;
 
-  function setActiveGame(gameId) {
+  function setActiveGame(gameId, opts = {}) {
     hub.activeGame = gameId;
     document.querySelectorAll('.menu-tab').forEach((btn) => {
       const active = btn.dataset.game === gameId;
@@ -26,8 +26,9 @@
     document.querySelectorAll('.game-view').forEach((sec) => {
       sec.classList.toggle('active', sec.id === `view-${gameId}`);
     });
-    hub.listeners.forEach((fn) => fn(gameId));
+    hub.listeners.forEach((fn) => fn(gameId, opts));
   }
+  hub.setActiveGame = setActiveGame;
 
   document.querySelectorAll('.menu-tab').forEach((btn) => {
     btn.addEventListener('click', () => setActiveGame(btn.dataset.game));

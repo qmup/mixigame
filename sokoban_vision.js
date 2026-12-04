@@ -37,6 +37,120 @@
       return [data[p], data[p + 1], data[p + 2]];
     };
 
+    // Helper: Palette-aware Connected-Component Board Locator (works even inside full browser tabs!)
+    function locateBoardByComponents() {
+      const scale = Math.min(1, 320 / Math.max(w, h));
+      const sw = Math.max(1, Math.round(w * scale));
+      const sh = Math.max(1, Math.round(h * scale));
+      const rawMask = new Uint8Array(sw * sh);
+      const objMask = new Uint8Array(sw * sh); // 1=brick, 2=orange box, 3=green goal/box, 4=cyan player
+
+      for (let sy = 0; sy < sh; sy++) {
+        const oy = Math.min(h - 1, Math.floor(sy / scale));
+        for (let sx = 0; sx < sw; sx++) {
+          const ox = Math.min(w - 1, Math.floor(sx / scale));
+          const p = (oy * w + ox) * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const sum = r + g + b;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const idx = sy * sw + sx;
+
+          if (r > 150 && (r - b) > 75) {
+            rawMask[idx] = 1; objMask[idx] = 2; // orange crate
+          } else if (b > 160 && g > 140 && r < 115 && (b - r) > 90) {
+            rawMask[idx] = 1; objMask[idx] = 4; // cyan player
+          } else if (g > 110 && (g - r) > 50 && b < 170) {
+            rawMask[idx] = 1; objMask[idx] = 3; // green goal/crate
+          } else if (sum >= 165 && sum <= 450 && (mx - mn) < 62 && b >= r - 10) {
+            rawMask[idx] = 1; objMask[idx] = 1; // slate-gray brick wall
+          }
+        }
+      }
+
+      // Dilate slightly (radius 2) so mortar lines between adjacent bricks merge into 1 enclosed island
+      const dil = new Uint8Array(sw * sh);
+      for (let sy = 0; sy < sh; sy++) {
+        const y0 = Math.max(0, sy - 2), y1 = Math.min(sh - 1, sy + 2);
+        for (let sx = 0; sx < sw; sx++) {
+          if (!rawMask[sy * sw + sx]) continue;
+          const x0 = Math.max(0, sx - 2), x1 = Math.min(sw - 1, sx + 2);
+          for (let ny = y0; ny <= y1; ny++) {
+            const ro = ny * sw;
+            for (let nx = x0; nx <= x1; nx++) dil[ro + nx] = 1;
+          }
+        }
+      }
+
+      const vis = new Uint8Array(sw * sh);
+      const q = new Int32Array(sw * sh);
+      const minSideS = Math.min(sw, sh) * 0.22;
+      let bestComp = null;
+      let bestScore = -1;
+
+      for (let sy = 0; sy < sh; sy++) {
+        for (let sx = 0; sx < sw; sx++) {
+          const start = sy * sw + sx;
+          if (!dil[start] || vis[start]) continue;
+          let head = 0, tail = 0;
+          vis[start] = 1; q[tail++] = start;
+          let minX = sx, maxX = sx, minY = sy, maxY = sy;
+          let brickPx = 0, orangePx = 0, greenPx = 0, cyanPx = 0;
+
+          while (head < tail) {
+            const cur = q[head++];
+            const cy = (cur / sw) | 0;
+            const cx = cur - cy * sw;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            const t = objMask[cur];
+            if (t === 1) brickPx++;
+            else if (t === 2) orangePx++;
+            else if (t === 3) greenPx++;
+            else if (t === 4) cyanPx++;
+
+            if (cx > 0 && dil[cur - 1] && !vis[cur - 1]) { vis[cur - 1] = 1; q[tail++] = cur - 1; }
+            if (cx + 1 < sw && dil[cur + 1] && !vis[cur + 1]) { vis[cur + 1] = 1; q[tail++] = cur + 1; }
+            if (cy > 0 && dil[cur - sw] && !vis[cur - sw]) { vis[cur - sw] = 1; q[tail++] = cur - sw; }
+            if (cy + 1 < sh && dil[cur + sw] && !vis[cur + sw]) { vis[cur + sw] = 1; q[tail++] = cur + sw; }
+          }
+
+          const cbw = maxX - minX + 1;
+          const cbh = maxY - minY + 1;
+          if (cbw < minSideS || cbh < minSideS) continue;
+          const ar = Math.max(cbw, cbh) / Math.min(cbw, cbh);
+          if (ar > 2.2) continue;
+
+          // Count game objects (orange crates, green goals/crates, cyan player) INSIDE the brick ring's bbox!
+          let inOrange = 0, inGreen = 0, inCyan = 0;
+          for (let yy = minY; yy <= maxY; yy++) {
+            const ro = yy * sw;
+            for (let xx = minX; xx <= maxX; xx++) {
+              const t = objMask[ro + xx];
+              if (t === 2) inOrange++;
+              else if (t === 3) inGreen++;
+              else if (t === 4) inCyan++;
+            }
+          }
+          const objKinds = (inOrange >= 6 ? 1 : 0) + (inGreen >= 4 ? 1 : 0) + (inCyan >= 6 ? 1 : 0);
+          if (brickPx < cbw * cbh * 0.10 || objKinds < 2) continue;
+
+          const score = brickPx + (inOrange + inGreen + inCyan) * 4 + objKinds * 500;
+          if (score > bestScore) {
+            bestScore = score;
+            // Remove dilation padding (2px) and map back to full resolution
+            const x0 = Math.max(0, Math.round((minX + 2) / scale));
+            const y0 = Math.max(0, Math.round((minY + 2) / scale));
+            const x1 = Math.min(w, Math.round((maxX - 1) / scale));
+            const y1 = Math.min(h, Math.round((maxY - 1) / scale));
+            bestComp = { bx0: x0, by0: y0, bx1: x1, by1: y1 };
+          }
+        }
+      }
+      return bestComp;
+    }
+
     // 1. Estimate outer background luma from left/right margins
     const bgVals = [];
     const mx1 = Math.max(4, Math.round(w * 0.02));
@@ -47,48 +161,77 @@
     }
     const bgLuma = median(bgVals);
 
-    // 2. Skip top HUD divider bar if present
-    let yStart = Math.round(h * 0.015);
-    const hudX0 = Math.round(w * 0.10);
-    const hudX1 = Math.round(w * 0.90);
-    for (let y = Math.round(h * 0.025); y < Math.round(h * 0.14); y++) {
-      let bright = 0, gap = 0, tot = 0;
-      for (let x = hudX0; x < hudX1; x += 4) {
-        tot++;
-        if (luma(getPx(x, y)) > bgLuma + 16) bright++;
-        if (luma(getPx(x, y + 6)) < bgLuma + 12) gap++;
-      }
-      if (tot > 0 && bright / tot > 0.72 && gap / tot > 0.72) {
-        yStart = y + 8;
-      }
-    }
-
-    // 3. Find board bounding box by projecting bright brick/object pixels
-    const xLoM = Math.round(w * 0.025);
-    const xHiM = Math.round(w * 0.975);
-    const yHiM = Math.round(h * 0.985);
-    const xProj = new Int32Array(w);
-    const yProj = new Int32Array(h);
-
-    for (let y = yStart; y < yHiM; y += 2) {
-      const ro = y * w * 4;
-      for (let x = xLoM; x < xHiM; x += 2) {
-        const p = ro + x * 4;
-        const l = (data[p] + data[p + 1] + data[p + 2]) / 3;
-        if (l > bgLuma + 28) {
-          xProj[x] += 2;
-          yProj[y] += 2;
+    // Try palette-aware connected-component board locator first (handles full browser tabs cleanly!)
+    let bx0 = -1, bx1 = -1, by0 = -1, by1 = -1;
+    const compBox = locateBoardByComponents();
+    if (compBox) {
+      // Refine exact outer edges within +-12px around component box
+      const padR = Math.max(8, Math.round(Math.min(w, h) * 0.015));
+      const rx0 = Math.max(0, compBox.bx0 - padR);
+      const rx1 = Math.min(w, compBox.bx1 + padR);
+      const ry0 = Math.max(0, compBox.by0 - padR);
+      const ry1 = Math.min(h, compBox.by1 + padR);
+      const refW = rx1 - rx0, refH = ry1 - ry0;
+      const xP = new Int32Array(w);
+      const yP = new Int32Array(h);
+      for (let y = ry0; y < ry1; y += 2) {
+        const ro = y * w * 4;
+        for (let x = rx0; x < rx1; x += 2) {
+          const p = ro + x * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const l = (r + g + b) / 3;
+          if (l > 52 && l < 215) { xP[x] += 2; yP[y] += 2; }
         }
       }
+      for (let x = rx0; x < rx1; x++) if (xP[x] > refH * 0.18) { bx0 = x; break; }
+      for (let x = rx1 - 1; x >= rx0; x--) if (xP[x] > refH * 0.18) { bx1 = x + 1; break; }
+      for (let y = ry0; y < ry1; y++) if (yP[y] > refW * 0.18) { by0 = y; break; }
+      for (let y = ry1 - 1; y >= ry0; y--) if (yP[y] > refW * 0.18) { by1 = y + 1; break; }
     }
 
-    let bx0 = -1, bx1 = -1, by0 = -1, by1 = -1;
-    for (let x = xLoM; x < xHiM; x++) if (xProj[x] > h * 0.14) { bx0 = x; break; }
-    for (let x = xHiM - 1; x >= xLoM; x--) if (xProj[x] > h * 0.14) { bx1 = x + 1; break; }
-    for (let y = yStart; y < yHiM; y++) if (yProj[y] > w * 0.14) { by0 = y; break; }
-    for (let y = yHiM - 1; y >= yStart; y--) if (yProj[y] > w * 0.14) { by1 = y + 1; break; }
+    // Fallback: original HUD-skip + bright projection (for tightly cropped screenshots)
+    if (bx0 < 0 || by0 < 0 || bx1 - bx0 < Math.min(w, h) * 0.22 || by1 - by0 < Math.min(w, h) * 0.22) {
+      let yStart = Math.round(h * 0.015);
+      const hudX0 = Math.round(w * 0.10);
+      const hudX1 = Math.round(w * 0.90);
+      for (let y = Math.round(h * 0.025); y < Math.round(h * 0.14); y++) {
+        let bright = 0, gap = 0, tot = 0;
+        for (let x = hudX0; x < hudX1; x += 4) {
+          tot++;
+          if (luma(getPx(x, y)) > bgLuma + 16) bright++;
+          if (luma(getPx(x, y + 6)) < bgLuma + 12) gap++;
+        }
+        if (tot > 0 && bright / tot > 0.72 && gap / tot > 0.72) {
+          yStart = y + 8;
+        }
+      }
 
-    if (bx0 < 0 || by0 < 0 || bx1 - bx0 < w * 0.25 || by1 - by0 < h * 0.25) {
+      const xLoM = Math.round(w * 0.025);
+      const xHiM = Math.round(w * 0.975);
+      const yHiM = Math.round(h * 0.985);
+      const xProj = new Int32Array(w);
+      const yProj = new Int32Array(h);
+
+      for (let y = yStart; y < yHiM; y += 2) {
+        const ro = y * w * 4;
+        for (let x = xLoM; x < xHiM; x += 2) {
+          const p = ro + x * 4;
+          const l = (data[p] + data[p + 1] + data[p + 2]) / 3;
+          if (l > bgLuma + 28) {
+            xProj[x] += 2;
+            yProj[y] += 2;
+          }
+        }
+      }
+
+      bx0 = -1; bx1 = -1; by0 = -1; by1 = -1;
+      for (let x = xLoM; x < xHiM; x++) if (xProj[x] > h * 0.14) { bx0 = x; break; }
+      for (let x = xHiM - 1; x >= xLoM; x--) if (xProj[x] > h * 0.14) { bx1 = x + 1; break; }
+      for (let y = yStart; y < yHiM; y++) if (yProj[y] > w * 0.14) { by0 = y; break; }
+      for (let y = yHiM - 1; y >= yStart; y--) if (yProj[y] > w * 0.14) { by1 = y + 1; break; }
+    }
+
+    if (bx0 < 0 || by0 < 0 || bx1 - bx0 < Math.min(w, h) * 0.22 || by1 - by0 < Math.min(w, h) * 0.22) {
       return {
         ok: false,
         error: 'Không phát hiện được khung màn chơi Đẩy Thùng trong ảnh. Hãy chụp rõ vùng tường gạch và các thùng.'
@@ -235,9 +378,11 @@
     // 6. Auto-infer hidden goal under player (+) when boxes == goals + 1!
     let boxCount = 0;
     let goalCount = 0;
+    let wallCount = 0;
     for (let r = 0; r < R; r++) {
       for (let c = 0; c < C; c++) {
         const chT = grid[r][c];
+        if (chT === '#') wallCount++;
         if (chT === '$' || chT === '*') boxCount++;
         if (chT === '.' || chT === '*' || chT === '+') goalCount++;
       }
@@ -268,6 +413,8 @@
       grid,
       boxCount,
       goalCount,
+      wallCount,
+      playerCount,
       playerPos,
       inferredPlayerOnGoal,
       warnings

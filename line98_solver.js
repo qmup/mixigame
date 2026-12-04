@@ -383,12 +383,14 @@
     }
 
     if (sim.displacedSmall) {
+      // Displaced small ball still spawns on a random empty cell, so offset the phantom +8.5 emptyTotal credit
+      total -= 8.5;
       if (sim.displacedSmall === col) {
         // Stepping on a small ball of the SAME color wastes a free adjacent build!
         total -= 95;
       } else {
-        // Stepping on a DIFFERENT color small ball kicks it out (slight randomness cost if board crowded)
-        total -= ev.emptyTotal < 24 ? 10 : 2.5;
+        // Stepping on a DIFFERENT color small ball kicks it out randomly (slight risk when board crowded)
+        total -= ev.emptyTotal < 24 ? 12 : 4;
       }
     }
 

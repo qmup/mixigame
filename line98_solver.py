@@ -25,6 +25,7 @@ COLOR_NAMES = {
     "B": "Xanh dương",
     "P": "Tím",
     "K": "Hồng",
+    "W": "Trắng",
 }
 
 DIRS = ((0, 1), (1, 0), (1, 1), (1, -1))
@@ -92,7 +93,11 @@ def rgb_to_hsl(r, g, b):
 
 
 def classify_color(rgb):
-    h, _, _ = rgb_to_hsl(*rgb)
+    r, g, b = rgb
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mn >= 122 and (mx - mn) < 46:
+        return "W"
+    h, _, _ = rgb_to_hsl(r, g, b)
     if h < 14 or h >= 340: return "R"
     if h < 38: return "O"
     if h < 68: return "Y"
@@ -119,11 +124,17 @@ def detect_line98(w, h, rgb, N=9):
     y_line = [0] * h
     for y in range(0, h, 2):
         ro = y * w * 3
-        for x in range(0, w, 2):
+        for x in range(w):
             p = ro + x * 3
             r, g, b = rgb[p], rgb[p + 1], rgb[p + 2]
             if b > 88 and g > 50 and (b - r) > 20:
                 x_line[x] += 2
+    for y in range(h):
+        ro = y * w * 3
+        for x in range(0, w, 2):
+            p = ro + x * 3
+            r, g, b = rgb[p], rgb[p + 1], rgb[p + 2]
+            if b > 88 and g > 50 and (b - r) > 20:
                 y_line[y] += 2
 
     def runs(arr, thr):
@@ -134,12 +145,13 @@ def detect_line98(w, h, rgb, N=9):
             else: out.append([i, i])
         return [(a + b) / 2.0 for a, b in out]
 
-    xs = runs(x_line, h * 0.42)
-    ys = runs(y_line, w * 0.42)
-    lefts = [x for x in xs if x < w * 0.38] or [w * 0.01]
-    rights = [x for x in xs if x > w * 0.62] or [w * 0.99]
-    tops = [y for y in ys if y < h * 0.38] or [h * 0.01]
-    bots = [y for y in ys if y > h * 0.62] or [h * 0.99]
+    min_dim = min(w, h)
+    xs = runs(x_line, min_dim * 0.36)
+    ys = runs(y_line, min_dim * 0.36)
+    lefts = [x for x in xs if x < w * 0.55] or [w * 0.01]
+    rights = [x for x in xs if x > w * 0.45] or [w * 0.99]
+    tops = [y for y in ys if y < h * 0.55] or [h * 0.01]
+    bots = [y for y in ys if y > h * 0.45] or [h * 0.99]
 
     def checker_score(x0, y0, x1, y1):
         cw, ch = (x1 - x0) / N, (y1 - y0) / N
@@ -159,7 +171,7 @@ def detect_line98(w, h, rgb, N=9):
         return abs(me - mo) - 1.5 * (ve + vo)
 
     best, best_sc = None, -1e9
-    min_side = min(w, h) * 0.45
+    min_side = min_dim * 0.38
     for x0 in lefts:
         for x1 in rights:
             bw = x1 - x0
@@ -170,7 +182,7 @@ def detect_line98(w, h, rgb, N=9):
                     if bh < min_side: continue
                     sq_err = abs(bw - bh) / max(bw, bh)
                     if sq_err > 0.045: continue
-                    sc = checker_score(x0, y0, x1, y1) * 5.0 - sq_err * 80.0 + (bw / max(w, h)) * 25.0
+                    sc = checker_score(x0, y0, x1, y1) * 5.0 - sq_err * 80.0 + (bw / min_dim) * 25.0
                     if sc > best_sc:
                         best_sc = sc
                         best = (x0, y0, x1, y1)
@@ -192,6 +204,12 @@ def detect_line98(w, h, rgb, N=9):
         if mx < 115 or (mx - mn) < 46: return False
         return math.sqrt((r - bg_med[0])**2 + (g - bg_med[1])**2 + (b - bg_med[2])**2) >= 66
 
+    def is_white(p):
+        r, g, b = p
+        mx, mn = max(r, g, b), min(r, g, b)
+        if mn < 122 or mx < 145 or (mx - mn) >= 46: return False
+        return math.sqrt((r - bg_med[0])**2 + (g - bg_med[1])**2 + (b - bg_med[2])**2) >= 140
+
     big = [[None] * N for _ in range(N)]
     small = [[None] * N for _ in range(N)]
     rad = min(cw, ch)
@@ -202,22 +220,45 @@ def detect_line98(w, h, rgb, N=9):
         for c in range(N):
             cx, cy = x0 + (c + 0.5) * cw, y0 + (r + 0.5) * ch
             in_v, out_v = [], []
-            in_t = out_t = 0
+            in_w = out_w = in_t = out_t = 0
+            oq_c = [0, 0, 0, 0]
+            oq_w = [0, 0, 0, 0]
+            oq_t = [0, 0, 0, 0]
+            iq_w = [0, 0, 0, 0]
+            iq_t = [0, 0, 0, 0]
             for dy in range(-lim, lim + 1, step):
                 for dx in range(-lim, lim + 1, step):
                     d = math.hypot(dx, dy) / rad
-                    if d <= 0.13:
-                        in_t += 1
+                    q = (1 if dx >= 0 else 0) + (2 if dy >= 0 else 0)
+                    if d <= 0.14:
+                        in_t += 1; iq_t[q] += 1
                         p = px(cx + dx, cy + dy)
                         if is_vivid(p): in_v.append(p)
-                    elif 0.22 <= d <= 0.34:
-                        out_t += 1
+                        elif is_white(p): in_w += 1; iq_w[q] += 1
+                    elif 0.24 <= d <= 0.34:
+                        out_t += 1; oq_t[q] += 1
                         p = px(cx + dx, cy + dy)
-                        if is_vivid(p): out_v.append(p)
-            if out_t and len(out_v) / out_t >= 0.52:
+                        if is_vivid(p): out_v.append(p); oq_c[q] += 1
+                        elif is_white(p): out_w += 1; oq_w[q] += 1
+            in_r = len(in_v) / in_t if in_t else 0.0
+            in_wr = in_w / in_t if in_t else 0.0
+            out_r = len(out_v) / out_t if out_t else 0.0
+            out_wr = out_w / out_t if out_t else 0.0
+            out_any = out_r + out_wr
+            oc_q = sum(1 for q in range(4) if oq_t[q] and oq_c[q] / oq_t[q] >= 0.35)
+            ow_q = sum(1 for q in range(4) if oq_t[q] and oq_w[q] / oq_t[q] >= 0.35)
+            iw_q = sum(1 for q in range(4) if iq_t[q] and iq_w[q] / iq_t[q] >= 0.35)
+            cpx = px(cx, cy)
+            c_bright = min(cpx[0], cpx[1], cpx[2]) >= 100
+
+            if out_r >= 0.50 and oc_q >= 3:
                 big[r][c] = classify_color(tuple(median_int([p[k] for p in out_v]) for k in range(3)))
-            elif in_t and len(in_v) / in_t >= 0.38 and (not out_t or len(out_v) / out_t < 0.35):
+            elif out_wr >= 0.50 and out_r < 0.25 and ow_q >= 3 and in_wr >= 0.50 and c_bright:
+                big[r][c] = "W"
+            elif in_r >= 0.36 and out_any < 0.28:
                 small[r][c] = classify_color(tuple(median_int([p[k] for p in in_v]) for k in range(3)))
+            elif in_wr >= 0.48 and in_r < 0.18 and out_any < 0.22 and iw_q == 4 and c_bright:
+                small[r][c] = "W"
     return big, small
 
 
@@ -387,7 +428,8 @@ def find_best_moves(big_grid, small_grid, top_k=5):
         if len(cl_now) >= 5: tot += 1600.0 + (len(cl_now) - 5) * 450.0
         elif auto_cl >= 5: tot += 1250.0 + (auto_cl - 5) * 400.0
         if displaced:
-            tot -= 95.0 if displaced == col else (10.0 if nxt.count(None) < 24 else 2.5)
+            tot -= 8.5
+            tot -= 95.0 if displaced == col else (12.0 if nxt.count(None) < 24 else 4.0)
         cands.append({
             "src": src, "dst": dst, "col": col, "nxt": nxt,
             "cl_now": len(cl_now), "auto_cl": auto_cl, "displaced": displaced,

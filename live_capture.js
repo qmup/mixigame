@@ -13,6 +13,7 @@
     snapBtn: document.getElementById('liveSnapBtn'),
     pauseBtn: document.getElementById('livePauseBtn'),
     cropBtn: document.getElementById('liveCropBtn'),
+    autoGameCheck: document.getElementById('liveAutoGameCheck'),
     intervalSelect: document.getElementById('liveIntervalSelect'),
     statusPill: document.getElementById('liveStatusPill'),
     cropPanel: document.getElementById('liveCropPanel'),
@@ -28,11 +29,13 @@
     paused: false,
     busy: false,
     intervalMs: 450,
+    autoGameDetect: !els.autoGameCheck || els.autoGameCheck.checked,
     prevSig: null,
     lastSolvedSig: null,
     stableHits: 0,
     autoPausedOnce: false,
-    roi: null, // { x, y, w, h } normalized 0..1
+    roi: null,          // manual override { x, y, w, h } normalized 0..1
+    autoRoiHint: null,  // cached auto-detected { x, y, w, h, srcW, srcH, gameId }
     cropOpen: false,
     cropDragging: false,
     cropStart: null,
@@ -45,9 +48,11 @@
     videoPipEl: null
   };
 
-  // Offscreen canvases for frame extraction & 48x48 perceptual stability signature
+  // Offscreen canvases for frame extraction, auto-crop output & 48x48 perceptual stability signature
   const frameCanvas = document.createElement('canvas');
   const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+  const cropOutCanvas = document.createElement('canvas');
+  const cropOutCtx = cropOutCanvas.getContext('2d', { willReadFrequently: true });
   const sigCanvas = document.createElement('canvas');
   sigCanvas.width = 48;
   sigCanvas.height = 48;
@@ -56,6 +61,21 @@
   function getActiveGameObj() {
     if (!window.PuzzleHub || !window.PuzzleHub.games) return null;
     return window.PuzzleHub.games[window.PuzzleHub.activeGame] || null;
+  }
+
+  function cropCanvasToRect(srcCanvas, rect) {
+    if (!rect) return srcCanvas;
+    const x = Math.max(0, Math.min(srcCanvas.width - 2, Math.round(rect.x)));
+    const y = Math.max(0, Math.min(srcCanvas.height - 2, Math.round(rect.y)));
+    const w = Math.max(2, Math.min(srcCanvas.width - x, Math.round(rect.w)));
+    const h = Math.max(2, Math.min(srcCanvas.height - y, Math.round(rect.h)));
+    if (x === 0 && y === 0 && w === srcCanvas.width && h === srcCanvas.height) {
+      return srcCanvas;
+    }
+    cropOutCanvas.width = w;
+    cropOutCanvas.height = h;
+    cropOutCtx.drawImage(srcCanvas, x, y, w, h, 0, 0, w, h);
+    return cropOutCanvas;
   }
 
   function setStatus(text, mode = 'idle') {
@@ -77,13 +97,23 @@
     return out;
   }
 
-  function sigDiff(a, b) {
-    if (!a || !b || a.length !== b.length) return 255;
+  function sigMetrics(a, b) {
+    if (!a || !b || a.length !== b.length) return { meanDiff: 255, changedRatio: 1 };
     let sum = 0;
+    let changed = 0;
     for (let i = 0; i < a.length; i++) {
-      sum += Math.abs(a[i] - b[i]);
+      const d = Math.abs(a[i] - b[i]);
+      sum += d;
+      if (d > 14) changed++;
     }
-    return sum / a.length;
+    return {
+      meanDiff: sum / a.length,
+      changedRatio: changed / a.length
+    };
+  }
+
+  function sigDiff(a, b) {
+    return sigMetrics(a, b).meanDiff;
   }
 
   // --- Capture Current Frame (with optional ROI crop) ---
@@ -98,7 +128,7 @@
     const rw = state.roi ? Math.max(40, Math.round(state.roi.w * vw)) : vw;
     const rh = state.roi ? Math.max(40, Math.round(state.roi.h * vh)) : vh;
 
-    const maxDim = 1280;
+    const maxDim = 1440;
     const scale = Math.min(1, maxDim / Math.max(rw, rh));
     const dw = Math.max(1, Math.round(rw * scale));
     const dh = Math.max(1, Math.round(rh * scale));
@@ -139,6 +169,7 @@
       state.lastSolvedSig = null;
       state.stableHits = 0;
       state.autoPausedOnce = false;
+      state.autoRoiHint = null;
 
       const track = stream.getVideoTracks()[0];
       if (track) {
@@ -177,6 +208,7 @@
     state.lastSolvedSig = null;
     state.paused = false;
     state.autoPausedOnce = false;
+    state.autoRoiHint = null;
     updateToolbarUI();
     setStatus('Live Capture đang tắt · Bấm "Bật Live Capture" để theo dõi cửa sổ game tự động', 'idle');
   }
@@ -184,62 +216,227 @@
   function restartPollTimer() {
     if (state.timer) clearInterval(state.timer);
     if (!state.stream) return;
-    state.timer = setInterval(() => tick(false), state.intervalMs);
+    const game = getActiveGameObj();
+    const ms = (game && game.fastLive)
+      ? Math.min(state.intervalMs, game.fastIntervalMs || 160)
+      : state.intervalMs;
+    state.timer = setInterval(() => tick(false), ms);
   }
 
   async function tick(forceSnap = false) {
     if (!state.stream || state.busy) return;
-    if (!forceSnap && (state.paused || state.autoPausedOnce)) return;
-
-    const game = getActiveGameObj();
-    if (!game || typeof game.analyzeFromCanvas !== 'function') return;
+    if (!forceSnap && state.paused) return;
 
     const canvas = grabCurrentFrame();
     if (!canvas) return;
 
     const sig = computeSignature(canvas);
+    const curGameId = window.PuzzleHub ? window.PuzzleHub.activeGame : 'game1';
+    const curGame = getActiveGameObj();
+
+    // If a one-shot game (e.g. Jigsaw Shift) already solved this board, stay quiet while dragging pieces,
+    // but automatically wake up when the user switches to a new level or another game (meanDiff > 12)!
+    if (!forceSnap && state.autoPausedOnce) {
+      const jump = sigMetrics(sig, state.lastSolvedSig);
+      state.prevSig = sig;
+      if (jump.meanDiff <= 12.0) return;
+      state.autoPausedOnce = false;
+      state.autoRoiHint = null;
+      state.stableHits = 0;
+      return;
+    }
+
+    const isFast = Boolean(curGame && curGame.fastLive);
 
     if (!forceSnap) {
-      const motion = sigDiff(sig, state.prevSig);
+      const motion = sigMetrics(sig, state.prevSig);
       state.prevSig = sig;
 
-      // Wait until animation settles (motion <= 2.1)
-      if (motion > 2.1) {
-        state.stableHits = 0;
-        setStatus('⏳ Đang chờ hiệu ứng game dừng hẳn...', 'active');
-        return;
-      }
-      state.stableHits++;
+      if (isFast) {
+        // Fast live mode (e.g. Lật Thẻ): capture immediately during quick flips (per-cell transition filter handles animation)
+        if (state.lastSolvedSig) {
+          const diff = sigMetrics(sig, state.lastSolvedSig);
+          if (diff.meanDiff <= 0.30 && diff.changedRatio <= 0.004) {
+            return;
+          }
+        }
+      } else {
+        // Wait until animation settles
+        const motionThr = (curGame && curGame.liveSensitive) ? 2.4 : 2.1;
+        if (motion.meanDiff > motionThr) {
+          state.stableHits = 0;
+          setStatus('⏳ Đang chờ hiệu ứng game dừng hẳn...', 'active');
+          return;
+        }
+        state.stableHits++;
 
-      // Skip if board hasn't changed meaningfully since last solve
-      if (state.lastSolvedSig && sigDiff(sig, state.lastSolvedSig) <= 2.3) {
-        return;
-      }
-      // Require 1 stable confirmation tick (unless first capture)
-      if (state.lastSolvedSig && state.stableHits < 1) {
-        return;
+        // Skip if board hasn't changed meaningfully since last solve
+        if (state.lastSolvedSig) {
+          const diff = sigMetrics(sig, state.lastSolvedSig);
+          const unchanged = (curGame && curGame.liveSensitive)
+            ? (diff.meanDiff <= 0.55 && diff.changedRatio <= 0.007)
+            : (diff.meanDiff <= 2.3);
+          if (unchanged) {
+            return;
+          }
+        }
+        if (state.lastSolvedSig && state.stableHits < 1) {
+          return;
+        }
       }
     } else {
       state.prevSig = sig;
     }
 
     state.busy = true;
-    setStatus(`⚡ Đang phân tích ${game.name}...`, 'active');
     try {
-      const ok = await game.analyzeFromCanvas(canvas, { isLive: !forceSnap });
+      let targetGameId = curGameId;
+      let targetCanvas = canvas;
+      let fallbackRect = null;
+      let autoCroppedInfo = '';
+      let switchedGame = false;
+      let usedLockedAutoRoi = false;
+
+      // Fast zero-jitter path: if we already locked onto the current game's exact viewport in this tab
+      // and the screen didn't jump to a totally different scene, reuse the EXACT same tight crop!
+      const hasLockedHint = Boolean(
+        !forceSnap &&
+        state.autoRoiHint &&
+        state.autoRoiHint.srcW === canvas.width &&
+        state.autoRoiHint.srcH === canvas.height &&
+        state.autoRoiHint.gameId === curGameId
+      );
+      const sceneJump = state.lastSolvedSig ? sigMetrics(sig, state.lastSolvedSig).meanDiff : 0;
+
+      if (hasLockedHint && sceneJump < 16.0 && curGame && typeof curGame.analyzeFromCanvas === 'function') {
+        const lockRect = state.autoRoiHint.tightRect;
+        if (lockRect && (lockRect.w < canvas.width * 0.94 || lockRect.h < canvas.height * 0.94)) {
+          targetCanvas = cropCanvasToRect(canvas, lockRect);
+          autoCroppedInfo = ` · Tự khoanh ${lockRect.w}×${lockRect.h}`;
+        }
+        usedLockedAutoRoi = true;
+      }
+
+      const runAutoDetect = () => {
+        if (!window.PuzzleAutoDetect) return null;
+        const fullImgData = frameCtx.getImageData(0, 0, canvas.width, canvas.height);
+        const hintRect = (
+          state.autoRoiHint &&
+          state.autoRoiHint.srcW === canvas.width &&
+          state.autoRoiHint.srcH === canvas.height
+        ) ? state.autoRoiHint.region : null;
+
+        if (state.autoGameDetect) {
+          return window.PuzzleAutoDetect.detectGameAndRegion(fullImgData, {
+            preferredGameId: curGameId,
+            hintRect
+          });
+        }
+        return window.PuzzleAutoDetect.findBestRegionForGame(fullImgData, curGameId, { hintRect });
+      };
+
+      let res = null;
+      let ok = false;
+      let unchanged = false;
+
+      // 1. Try locked zero-jitter crop first (ultra-fast for Lật Thẻ 160ms, Pokemon, Line 98, etc.)
+      if (usedLockedAutoRoi) {
+        if ((!curGame.liveSensitive && !isFast) || forceSnap) {
+          setStatus(`⚡ Đang phân tích ${curGame.name}${autoCroppedInfo}...`, 'active');
+        }
+        res = await curGame.analyzeFromCanvas(targetCanvas, { isLive: !forceSnap });
+        ok = typeof res === 'object' && res !== null ? Boolean(res.ok) : Boolean(res);
+        unchanged = typeof res === 'object' && res !== null && Boolean(res.unchanged);
+        if (!ok) {
+          // Board disappeared or user switched to another game -> fall through to full AutoDetect!
+          state.autoRoiHint = null;
+          usedLockedAutoRoi = false;
+        }
+      }
+
+      // 2. Full Auto-Stage Crop + 7-Game Auto-Identifier
+      if (!usedLockedAutoRoi) {
+        const detected = runAutoDetect();
+        if (detected && detected.matched) {
+          targetGameId = detected.gameId;
+          if (targetGameId !== curGameId && window.PuzzleHub && typeof window.PuzzleHub.setActiveGame === 'function') {
+            switchedGame = true;
+            window.PuzzleHub.setActiveGame(targetGameId, { fromAutoDetect: true });
+            restartPollTimer();
+          }
+
+          const tight = detected.tightRect;
+          const isTightCropped = tight && (tight.w < canvas.width * 0.94 || tight.h < canvas.height * 0.94);
+          if (isTightCropped) {
+            targetCanvas = cropCanvasToRect(canvas, tight);
+            autoCroppedInfo = ` · Tự khoanh ${tight.w}×${tight.h}`;
+            if (detected.region && (detected.region.w !== tight.w || detected.region.h !== tight.h)) {
+              fallbackRect = detected.region;
+            }
+          } else {
+            targetCanvas = canvas;
+            autoCroppedInfo = '';
+          }
+
+          state.autoRoiHint = {
+            tightRect: isTightCropped ? tight : null,
+            region: detected.region || null,
+            srcW: canvas.width,
+            srcH: canvas.height,
+            gameId: targetGameId
+          };
+        } else {
+          state.autoRoiHint = null;
+          if (!forceSnap && state.autoGameDetect) {
+            setStatus('🔴 Đang theo dõi tab · Tự động chờ phát hiện màn chơi...', 'active');
+            return;
+          }
+        }
+
+        const game = window.PuzzleHub && window.PuzzleHub.games ? window.PuzzleHub.games[targetGameId] : null;
+        if (!game || typeof game.analyzeFromCanvas !== 'function') return;
+
+        if ((!game.liveSensitive && !game.fastLive) || forceSnap || switchedGame) {
+          setStatus(
+            switchedGame
+              ? `🤖 Tự nhận diện ${game.name} · Đang giải tối ưu...`
+              : `⚡ Đang phân tích ${game.name}${autoCroppedInfo}...`,
+            'active'
+          );
+        }
+
+        res = await game.analyzeFromCanvas(targetCanvas, { isLive: !forceSnap });
+        ok = typeof res === 'object' && res !== null ? Boolean(res.ok) : Boolean(res);
+        unchanged = typeof res === 'object' && res !== null && Boolean(res.unchanged);
+
+        // Safety fallback: if tight crop clipped a subtle margin, retry with broader detected stage region
+        if (!ok && fallbackRect) {
+          const widerCanvas = cropCanvasToRect(canvas, fallbackRect);
+          res = await game.analyzeFromCanvas(widerCanvas, { isLive: !forceSnap });
+          ok = typeof res === 'object' && res !== null ? Boolean(res.ok) : Boolean(res);
+          unchanged = typeof res === 'object' && res !== null && Boolean(res.unchanged);
+          if (ok && state.autoRoiHint) {
+            state.autoRoiHint.tightRect = fallbackRect;
+            autoCroppedInfo = ` · Tự khoanh ${fallbackRect.w}×${fallbackRect.h}`;
+          }
+        }
+      }
+
+      const finalGame = window.PuzzleHub && window.PuzzleHub.games ? window.PuzzleHub.games[targetGameId] : curGame;
       if (ok) {
         state.lastSolvedSig = sig;
-        if (!game.autoContinuous && !forceSnap) {
+        if (finalGame && !finalGame.autoContinuous && !forceSnap) {
           state.autoPausedOnce = true;
-          setStatus(`✓ Đã giải xong ${game.name} · Bấm "📸 Quét ngay" khi sang màn mới`, 'success');
-        } else {
-          setStatus(`🟢 Live · Đã cập nhật nước đi tối ưu (${new Date().toLocaleTimeString('vi-VN')})`, 'success');
+          setStatus(`✓ Đã giải xong ${finalGame.name}${autoCroppedInfo} · Tự quét lại khi sang màn/game mới`, 'success');
+        } else if (!unchanged && finalGame) {
+          const tag = switchedGame ? `🤖 Đã chuyển sang ${finalGame.name}` : `🟢 Live · ${finalGame.name}`;
+          setStatus(`${tag}${autoCroppedInfo} (${new Date().toLocaleTimeString('vi-VN')})`, 'success');
         }
-        refreshHud();
+        if (!unchanged) refreshHud();
       } else if (forceSnap) {
-        setStatus('⚠️ Không nhận diện được bàn cờ trong khung vừa chụp (thử dùng "✂️ Cắt vùng game")', 'warning');
+        setStatus('⚠️ Không nhận diện được bàn cờ trong tab hiện tại (hãy đảm bảo màn chơi hiển thị rõ hoặc dùng "✂️ Cắt vùng game")', 'warning');
       } else {
-        setStatus('🔴 Đang theo dõi màn hình · Chờ bàn cờ hợp lệ...', 'active');
+        setStatus('🔴 Đang theo dõi tab · Chờ bàn cờ hợp lệ...', 'active');
       }
     } finally {
       state.busy = false;
@@ -353,8 +550,8 @@
     if ('documentPictureInPicture' in window) {
       try {
         const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 390,
-          height: 500
+          width: 440,
+          height: 480
         });
         setupDocumentPipWindow(pipWin);
         return;
@@ -420,6 +617,7 @@
         <button id="pipPrev">◀ Trước</button>
         <span class="step" id="pipStep"></span>
         <button id="pipNext" class="primary">Tiếp ▶</button>
+        <button id="pipAction" style="display:none;"></button>
         <button id="pipSnap">📸 Quét</button>
       </div>
     `;
@@ -433,6 +631,7 @@
       prev: doc.getElementById('pipPrev'),
       next: doc.getElementById('pipNext'),
       step: doc.getElementById('pipStep'),
+      action: doc.getElementById('pipAction'),
       snap: doc.getElementById('pipSnap')
     };
 
@@ -445,6 +644,11 @@
       const g = getActiveGameObj();
       const s = g && g.getHudSnapshot();
       if (s && s.nextStep) s.nextStep();
+    });
+    state.docPipRefs.action.addEventListener('click', () => {
+      const g = getActiveGameObj();
+      const s = g && g.getHudSnapshot();
+      if (s && typeof s.onAction === 'function') s.onAction();
     });
     state.docPipRefs.snap.addEventListener('click', () => {
       if (state.stream) {
@@ -559,6 +763,11 @@
       r.next.style.display = snap && snap.canStep ? '' : 'none';
       r.step.style.display = snap && snap.canStep ? '' : 'none';
       r.step.textContent = snap ? snap.stepText : '';
+      if (r.action) {
+        const hasAction = Boolean(snap && snap.actionLabel && typeof snap.onAction === 'function');
+        r.action.style.display = hasAction ? '' : 'none';
+        if (hasAction) r.action.textContent = snap.actionLabel;
+      }
       r.snap.style.display = state.stream ? '' : 'none';
 
       if (snap && snap.canvasEl && snap.canvasEl.width > 0 && snap.canvasEl.height > 0) {
@@ -630,16 +839,39 @@
   if (els.cropResetBtn) {
     els.cropResetBtn.addEventListener('click', () => {
       state.roi = null;
+      state.autoRoiHint = null;
       state.lastSolvedSig = null;
       state.autoPausedOnce = false;
+      const g = getActiveGameObj();
+      if (g && typeof g.onLiveReset === 'function') g.onLiveReset();
     });
   }
   if (els.cropDoneBtn) {
     els.cropDoneBtn.addEventListener('click', () => {
       stopCropPreview();
+      state.autoRoiHint = null;
+      const g = getActiveGameObj();
+      if (g && typeof g.onLiveReset === 'function') g.onLiveReset();
       if (state.stream) {
         state.autoPausedOnce = false;
         tick(true);
+      }
+    });
+  }
+  if (els.autoGameCheck) {
+    els.autoGameCheck.addEventListener('change', () => {
+      state.autoGameDetect = els.autoGameCheck.checked;
+      state.autoRoiHint = null;
+      state.lastSolvedSig = null;
+      state.autoPausedOnce = false;
+      if (state.stream && !state.paused) {
+        setStatus(
+          state.autoGameDetect
+            ? '🤖 Đã bật tự nhận diện game & tự khoanh vùng trong tab'
+            : '🎯 Đã tắt tự đổi game (chỉ tự khoanh vùng cho game đang chọn)',
+          'active'
+        );
+        setTimeout(() => tick(true), 120);
       }
     });
   }
@@ -650,11 +882,28 @@
     });
   }
 
-  // Reset solved signature & refresh floating HUD when user switches game tabs
+  function setIntervalMs(ms) {
+    const val = Math.max(150, parseInt(ms, 10) || 450);
+    state.intervalMs = val;
+    if (els.intervalSelect) {
+      const opt = Array.from(els.intervalSelect.options).find((o) => parseInt(o.value, 10) === val);
+      if (opt) els.intervalSelect.value = String(val);
+    }
+    restartPollTimer();
+  }
+
+  // Reset solved signature & refresh floating HUD when user manually switches game tabs
   if (window.PuzzleHub) {
-    window.PuzzleHub.listeners.push(() => {
+    window.PuzzleHub.listeners.push((gameId, opts) => {
+      if (opts && opts.fromAutoDetect) {
+        restartPollTimer();
+        refreshHud();
+        return;
+      }
       state.lastSolvedSig = null;
       state.autoPausedOnce = false;
+      state.autoRoiHint = null;
+      restartPollTimer();
       refreshHud();
       if (state.stream && !state.paused) {
         setTimeout(() => tick(false), 180);
@@ -666,7 +915,9 @@
     refreshHud,
     startCapture,
     stopCapture,
-    toggleFloatingHud
+    toggleFloatingHud,
+    setIntervalMs,
+    isRunning: () => Boolean(state.stream)
   };
 
   updateToolbarUI();

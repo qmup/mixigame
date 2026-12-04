@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Puzzle Bot Hub — Giải tối ưu trò chơi từ ảnh</title>
-  <link rel="stylesheet" href="style.css?v=20261204" />
+  <link rel="stylesheet" href="style.css?v=20261204-pk" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,6 +34,12 @@
         <button class="menu-tab" data-game="game5" role="tab" aria-selected="false">
           <span class="tab-name">📦 Đẩy Thùng</span>
         </button>
+        <button class="menu-tab" data-game="game6" role="tab" aria-selected="false">
+          <span class="tab-name">⚡ Pokemon</span>
+        </button>
+        <button class="menu-tab" data-game="game7" role="tab" aria-selected="false">
+          <span class="tab-name">🃏 Lật Thẻ</span>
+        </button>
       </nav>
     </header>
 
@@ -44,10 +50,15 @@
         <button id="livePipBtn" class="btn btn-sm" title="Mở cửa sổ gợi ý nổi luôn hiển thị đè lên trên game (Always-on-Top)">📌 Ghim cửa sổ nổi</button>
         <button id="liveSnapBtn" class="btn btn-sm" disabled title="Chụp và giải ngay khung hình hiện tại">📸 Quét ngay</button>
         <button id="livePauseBtn" class="btn btn-sm btn-ghost" disabled>⏸ Tạm dừng quét</button>
-        <button id="liveCropBtn" class="btn btn-sm btn-ghost" disabled title="Khoanh vùng riêng khung game nếu bạn chia sẻ cả màn hình lớn">✂️ Cắt vùng game</button>
+        <button id="liveCropBtn" class="btn btn-sm btn-ghost" disabled title="Khoanh vùng riêng thủ công nếu muốn ghi đè tính năng tự cắt vùng game">✂️ Cắt vùng game</button>
+        <label class="setting-pill" title="Tự động nhận diện trò chơi đang mở trong tab và tự chuyển tab + tự khoanh vùng màn chơi">
+          <input type="checkbox" id="liveAutoGameCheck" checked />
+          <span>🤖 Tự nhận diện game</span>
+        </label>
         <label class="setting-pill live-interval-pill" title="Tốc độ kiểm tra khung hình mới">
           <span>Tốc độ:</span>
           <select id="liveIntervalSelect">
+            <option value="200">Siêu nhanh (0.20s)</option>
             <option value="350">Nhanh (0.35s)</option>
             <option value="450" selected>Cân bằng (0.45s)</option>
             <option value="850">Nhẹ (0.85s)</option>
@@ -558,6 +569,240 @@
         </section>
       </main>
     </section>
+
+    <!-- ============================================================ -->
+    <!-- POKEMON / PIKACHU (ONET CONNECT)                             -->
+    <!-- ============================================================ -->
+    <section id="view-game6" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Pokemon / Pikachu — Live Capture tự nhận diện &amp; Giải trọn bàn không kẹt</h2>
+          <p class="subtitle">Tự phát hiện lưới ô hình (8×12, 6×8...), khóa khung theo dõi Live siêu nhanh và hiện cùng lúc 3 cặp nối kế tiếp trên chuỗi thắng 100%</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill" title="Luật dồn ô sau khi ăn 1 cặp">
+            <span>Dồn ô:</span>
+            <select id="pkShiftSelect">
+              <option value="none" selected>Đứng yên (Cơ bản)</option>
+              <option value="down">Rơi xuống (↓)</option>
+              <option value="up">Dồn lên (↑)</option>
+              <option value="left">Dồn trái (←)</option>
+              <option value="right">Dồn phải (→)</option>
+            </select>
+          </label>
+          <label class="setting-pill" title="Số cặp nối đánh số đồng thời trên bàn (1, 2, 3...) để bấm liên tục siêu nhanh">
+            <span>Hiện cùng lúc:</span>
+            <select id="pkBatchSelect">
+              <option value="1">1 cặp</option>
+              <option value="3" selected>3 cặp (Live nhanh)</option>
+              <option value="5">5 cặp</option>
+              <option value="all">Tất cả cặp ăn ngay</option>
+            </select>
+          </label>
+          <label class="setting-pill" title="Tự phát hiện hoặc ép kích thước lưới Hàng × Cột">
+            <span>Lưới:</span>
+            <select id="pkGridSelect">
+              <option value="auto" selected>Tự động</option>
+              <option value="6x8">6 × 8</option>
+              <option value="6x10">6 × 10</option>
+              <option value="8x10">8 × 10</option>
+              <option value="8x12">8 × 12</option>
+              <option value="8x14">8 × 14</option>
+              <option value="9x16">9 × 16</option>
+              <option value="10x16">10 × 16</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="pkDropzone" class="dropzone" tabindex="0" role="button" aria-label="Bật Live Capture hoặc tải ảnh Pokemon">
+          <input id="pkFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">⚡</div>
+            <div class="dropzone-text">
+              <strong>Khuyên dùng Live Capture cho Pokemon!</strong> Chọn tab game để bot tự cập nhật cặp nối sau mỗi cú click
+            </div>
+            <div class="pk-quick-live-actions">
+              <button type="button" id="pkQuickLiveBtn" class="btn btn-primary btn-sm">📺 Bật Live Capture (Siêu nhanh 0.20s)</button>
+              <button type="button" id="pkQuickPipBtn" class="btn btn-sm">📌 Ghim cửa sổ nổi</button>
+            </div>
+            <div class="dropzone-hint">Hoặc kéo thả ảnh màn chơi vào đây / nhấn <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> để kiểm tra &amp; giải trọn bàn từ ảnh tĩnh</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="pkStatusBanner" class="status-banner hidden"></div>
+
+      <main id="pkWorkspace" class="workspace pk-workspace hidden">
+        <!-- Left: Live Annotated Source Screenshot -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Gợi ý nối cặp trực tiếp trên ảnh gốc</h2>
+            <span id="pkDiagBadge" class="badge"></span>
+          </div>
+          <p class="editor-hint">Các cặp nối kế tiếp được đánh số <strong>1 → 2 → 3</strong> trên cùng chuỗi giải không kẹt để bạn bấm liên tiếp không cần chờ!</p>
+          <div class="canvas-wrap">
+            <canvas id="pkSourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+          <div class="solve-bar">
+            <button id="pkSolveBtn" class="btn btn-primary">⚡ Giải lại chuỗi tối ưu</button>
+            <button id="pkUnlockBoxBtn" class="btn btn-ghost" title="Mở khóa khung khi bạn đổi cửa sổ hoặc sang màn có kích thước lưới mới">🔓 Khóa lại khung bàn</button>
+            <button id="pkReanalyzeBtn" class="btn btn-ghost">↻ Quét lại ảnh</button>
+          </div>
+        </section>
+
+        <!-- Right: Digital Live Board & Full Sequence -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Bàn chơi mô phỏng &amp; Chuỗi nối không kẹt</h2>
+            <div id="pkSolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="pkPlaybackBar" class="playback-bar hidden">
+            <div class="playback-controls">
+              <button id="pkFirstStepBtn" class="btn btn-sm" title="Về ban đầu (Home)">⏮</button>
+              <button id="pkPrevStepBtn" class="btn btn-sm" title="Cặp trước (←)">◀ Trước</button>
+              <span id="pkStepCounter" class="step-counter">Bước 0 / 0</span>
+              <button id="pkNextStepBtn" class="btn btn-sm btn-primary" title="Cặp tiếp (→)">Tiếp ▶</button>
+              <button id="pkAutoPlayBtn" class="btn btn-sm" title="Tự động chạy">▶ Tự chạy</button>
+              <button id="pkApplyFirstBtn" class="btn btn-sm" title="Xóa thử cặp đang chọn khỏi bàn">✓ Ăn cặp này</button>
+            </div>
+            <div id="pkCurrentMoveCallout" class="move-callout"></div>
+          </div>
+
+          <div class="canvas-wrap pk-board-wrap">
+            <canvas id="pkBoardCanvas" class="interactive-canvas"></canvas>
+          </div>
+          <p class="editor-hint" style="margin-top:8px;">Mẹo: Bấm chọn 2 ô giống nhau trên bàn để ăn thử thủ công • Giữ <strong>Shift + Bấm</strong> vào ô nếu muốn xóa nhanh ô bị nhận nhầm.</p>
+
+          <div id="pkMovesSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Danh sách toàn bộ các cặp nối</h3>
+              <button id="pkCopyMovesBtn" class="btn btn-sm">📋 Sao chép</button>
+            </div>
+            <div id="pkMovesList" class="moves-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- MEMORY MATCH (LẬT THẺ)                                       -->
+    <!-- ============================================================ -->
+    <section id="view-game7" class="game-view">
+      <div class="view-toolbar">
+        <div class="view-heading">
+          <h2>Lật Thẻ — Tự ghi nhớ Live &amp; Chỉ cặp ghép ngay lập tức</h2>
+          <p class="subtitle">Tự nhận diện mọi kích thước bàn (4×4, 6×4, 8×5...), tự ghi nhớ toàn bộ thẻ đã lật kể cả khi úp lại và báo cặp khớp ngay tức thì</p>
+        </div>
+        <div class="header-actions">
+          <label class="setting-pill" title="Tự phát hiện hoặc chọn cố định kích thước bàn Cột × Hàng">
+            <span>Bàn chơi:</span>
+            <select id="memGridSelect">
+              <option value="auto" selected>Tự động (Auto)</option>
+              <option value="4x4">4 × 4 (16 thẻ)</option>
+              <option value="4x5">4 × 5 (20 thẻ)</option>
+              <option value="5x4">5 × 4 (20 thẻ)</option>
+              <option value="6x4">6 × 4 (24 thẻ)</option>
+              <option value="6x5">6 × 5 (30 thẻ)</option>
+              <option value="6x6">6 × 6 (36 thẻ)</option>
+              <option value="8x4">8 × 4 (32 thẻ)</option>
+              <option value="8x5">8 × 5 (40 thẻ)</option>
+              <option value="8x6">8 × 6 (48 thẻ)</option>
+              <option value="custom">Tùy chỉnh C × H...</option>
+            </select>
+          </label>
+          <div id="memCustomDimsWrap" class="setting-pill mem-custom-dims hidden">
+            <span>Cột:</span>
+            <input id="memCustomCols" type="number" min="2" max="10" value="4" />
+            <span>× Hàng:</span>
+            <input id="memCustomRows" type="number" min="2" max="8" value="4" />
+          </div>
+          <label class="setting-pill" title="Hiển thị ảnh thẻ thật cắt trực tiếp từ game trên bản đồ ghi nhớ">
+            <input type="checkbox" id="memShowThumbsCheck" checked />
+            <span>Hiện ảnh thẻ thật</span>
+          </label>
+          <label class="setting-pill" title="Tự xóa trí nhớ khi phát hiện sang ván mới hoặc đổi kích thước bàn">
+            <input type="checkbox" id="memAutoResetCheck" checked />
+            <span>Tự reset ván mới</span>
+          </label>
+          <button type="button" id="memNewGameBtn" class="btn btn-sm" title="Xóa trí nhớ để chơi ván mới (phím R)">🔄 Ván mới</button>
+        </div>
+      </div>
+
+      <section class="upload-section">
+        <div id="memDropzone" class="dropzone" tabindex="0" role="button" aria-label="Bật Live Capture hoặc tải ảnh Lật Thẻ">
+          <input id="memFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-content">
+            <div class="dropzone-icon">🃏</div>
+            <div class="dropzone-text">
+              <strong>Bắt buộc bật Live Capture để bot ghi nhớ từng thẻ khi bạn lật!</strong> Hỗ trợ mọi kích thước bàn 4×4, 6×4, 8×5...
+            </div>
+            <div class="pk-quick-live-actions">
+              <button type="button" id="memQuickLiveBtn" class="btn btn-primary btn-sm">📺 Bật Live Capture (Siêu nhanh 0.16s)</button>
+              <button type="button" id="memQuickPipBtn" class="btn btn-sm">📌 Ghim cửa sổ nổi</button>
+            </div>
+            <div class="dropzone-hint">Mẹo: Bấm <strong>📌 Ghim cửa sổ nổi</strong> để bản đồ trí nhớ luôn nổi trên màn hình game · Hoặc dán ảnh (<kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd>) để kiểm tra thử · Phím <kbd>R</kbd> để reset ván mới</div>
+          </div>
+        </div>
+      </section>
+
+      <div id="memStatusBanner" class="status-banner hidden"></div>
+
+      <main id="memWorkspace" class="workspace mem-workspace hidden">
+        <!-- Left: Live Source Frame with Ghosted Remembered Cards + Quick Manual Editor -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. Luồng trực tiếp &amp; Thẻ đã ghi nhớ đè trên ảnh</h2>
+            <span id="memDiagBadge" class="badge"></span>
+          </div>
+          <p class="editor-hint">Các thẻ đã úp lại nhưng bot từng thấy sẽ hiện mờ ngay tại vị trí cũ trên ảnh. Cặp ghép ưu tiên được nối bằng đường phát sáng.</p>
+          <div class="canvas-wrap">
+            <canvas id="memSourceCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div class="editor-box">
+            <div class="editor-header">
+              <h3>Chỉnh thủ công (nếu cần sửa 1 ô trên bản đồ)</h3>
+              <label class="setting-pill" style="padding:3px 9px;font-size:0.78rem;">
+                <input type="checkbox" id="memBrushMatchedCheck" />
+                <span>Đánh dấu đã ghép</span>
+              </label>
+            </div>
+            <p class="editor-hint">Chọn biểu tượng bên dưới rồi bấm vào ô bất kỳ trên <strong>Bản đồ trí nhớ</strong> bên phải để cập nhật thủ công.</p>
+            <div id="memPaletteBar" class="palette-bar"></div>
+            <div class="solve-bar">
+              <button id="memClearMemoryBtn" class="btn btn-primary">🔄 Ván mới (Xóa trí nhớ)</button>
+              <button id="memReanalyzeBtn" class="btn btn-ghost">↻ Quét lại khung hiện tại</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Persistent Memory Map (mirrored to Always-on-Top PiP HUD) & Ready Pairs -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. Bản đồ trí nhớ trực tiếp &amp; Gợi ý bấm ngay</h2>
+            <div id="memSolveBadge" class="badge hidden"></div>
+          </div>
+
+          <div id="memBestCallout" class="move-callout hidden" style="margin-bottom: 12px;"></div>
+          <div id="memStatsStrip" class="mem-stats-strip"></div>
+
+          <div class="canvas-wrap mem-board-wrap">
+            <canvas id="memBoardCanvas" class="interactive-canvas"></canvas>
+          </div>
+
+          <div id="memPairsSection" class="moves-section hidden">
+            <div class="moves-header">
+              <h3>Cặp sẵn sàng ghép &amp; Danh sách thẻ đã nhớ</h3>
+              <span class="badge" style="font-size:0.72rem;">Bấm cặp để tô nổi</span>
+            </div>
+            <div id="memPairsList" class="mem-pairs-list"></div>
+          </div>
+        </section>
+      </main>
+    </section>
   </div>
 
   <!-- Water Sort modules -->
@@ -567,20 +812,29 @@
   <script src="jigsaw_vision.js?v=20261204"></script>
   <script src="jigsaw_solver.js?v=20261204"></script>
   <!-- Unblock Matrix modules -->
-  <script src="unblock_vision.js?v=20261204"></script>
+  <script src="unblock_vision.js?v=20261204-3"></script>
   <script src="unblock_solver.js?v=20261204"></script>
   <!-- Line 98 modules -->
-  <script src="line98_vision.js?v=20261204"></script>
-  <script src="line98_solver.js?v=20261204"></script>
+  <script src="line98_vision.js?v=20261204-3"></script>
+  <script src="line98_solver.js?v=20261204-2"></script>
   <!-- Sokoban (Đẩy Thùng) modules -->
-  <script src="sokoban_vision.js?v=20261204"></script>
+  <script src="sokoban_vision.js?v=20261204-3"></script>
   <script src="sokoban_solver.js?v=20261204"></script>
+  <!-- Pokemon / Pikachu (Onet Connect) modules -->
+  <script src="pokemon_vision.js?v=20261204-pk"></script>
+  <script src="pokemon_solver.js?v=20261204-pk"></script>
+  <!-- Memory Match (Lật Thẻ) modules -->
+  <script src="memory_vision.js?v=20261204-mem"></script>
+  <script src="memory_solver.js?v=20261204-mem"></script>
   <!-- Hub & App controllers -->
-  <script src="app.js?v=20261204"></script>
+  <script src="app.js?v=20261204-3"></script>
   <script src="jigsaw_app.js?v=20261204"></script>
   <script src="unblock_app.js?v=20261204"></script>
-  <script src="line98_app.js?v=20261204"></script>
+  <script src="line98_app.js?v=20261204-2"></script>
   <script src="sokoban_app.js?v=20261204"></script>
-  <script src="live_capture.js?v=20261204"></script>
+  <script src="pokemon_app.js?v=20261204-pk"></script>
+  <script src="memory_app.js?v=20261204-mem"></script>
+  <script src="auto_detect.js?v=20261204-3"></script>
+  <script src="live_capture.js?v=20261204-3"></script>
 </body>
 </html>

@@ -100,30 +100,181 @@ def detect_blocks(w, h, rgb, N=6):
         p = (cy * w + cx) * 3
         return (rgb[p], rgb[p + 1], rgb[p + 2])
 
-    x_bright = [0] * w
-    y_bright = [0] * h
+    min_dim = min(w, h)
+    max_c = bytearray(w * h)
+    for i in range(w * h):
+        p = i * 3
+        r_, g_, b_ = rgb[p], rgb[p + 1], rgb[p + 2]
+        max_c[i] = r_ if (r_ >= g_ and r_ >= b_) else (g_ if g_ >= b_ else b_)
+
+    x_line = [0] * w
+    y_line = [0] * h
+    x_strong = [0] * w
+    y_strong = [0] * h
+    gap = max(4, round(min_dim * 0.008))
+
     for y in range(h):
-        ro = y * w * 3
+        ro = y * w
+        has_t = y >= gap
+        has_b = y + gap < h
+        ro_t = (y - gap) * w
+        ro_b = (y + gap) * w
         for x in range(w):
-            p = ro + x * 3
-            if max(rgb[p], rgb[p + 1], rgb[p + 2]) > 90:
-                x_bright[x] += 1
-                y_bright[y] += 1
+            v = max_c[ro + x]
+            if v <= 85:
+                continue
+            has_l = x >= gap
+            has_r = x + gap < w
+            dl = (v - max_c[ro + x - gap]) if has_l else 999
+            dr = (v - max_c[ro + x + gap]) if has_r else 999
+            ridge_h = (dl if dl < dr else dr) if (has_l and has_r) else (dl if has_l else dr)
+            if ridge_h > 20:
+                x_line[x] += 1
+                if v > 115 and ridge_h > 40:
+                    x_strong[x] += 1
+
+            dt = (v - max_c[ro_t + x]) if has_t else 999
+            db = (v - max_c[ro_b + x]) if has_b else 999
+            ridge_v = (dt if dt < db else db) if (has_t and has_b) else (dt if has_t else db)
+            if ridge_v > 20:
+                y_line[y] += 1
+                if v > 115 and ridge_v > 40:
+                    y_strong[y] += 1
+
+    def extract_peaks(arr, min_cnt, mgap):
+        runs = []
+        for i, val in enumerate(arr):
+            if val < min_cnt:
+                continue
+            if runs and i <= runs[-1][1] + mgap:
+                runs[-1][1] = i
+                if val > runs[-1][3]:
+                    runs[-1][2] = i
+                    runs[-1][3] = val
+            else:
+                runs.append([i, i, i, val])
+        return [r[2] for r in runs]
+
+    def dedup_peaks(vals, score_arr, mgap):
+        out = []
+        for v in sorted(vals):
+            if out and v - out[-1] <= mgap:
+                if score_arr[v] > score_arr[out[-1]]:
+                    out[-1] = v
+            else:
+                out.append(v)
+        return out
+
+    mgap = max(4, round(min_dim * 0.008))
+    cand_x = dedup_peaks(
+        set(extract_peaks(x_strong, round(min_dim * 0.18), mgap)) |
+        set(extract_peaks(x_line, round(min_dim * 0.22), mgap)),
+        x_strong, mgap
+    )
+    cand_y = dedup_peaks(
+        set(extract_peaks(y_strong, round(min_dim * 0.18), mgap)) |
+        set(extract_peaks(y_line, round(min_dim * 0.22), mgap)),
+        y_strong, mgap
+    )
+    if len(cand_x) > 28:
+        cand_x = sorted(sorted(cand_x, key=lambda i: x_strong[i] * 2 + x_line[i], reverse=True)[:28])
+    if len(cand_y) > 28:
+        cand_y = sorted(sorted(cand_y, key=lambda i: y_strong[i] * 2 + y_line[i], reverse=True)[:28])
+
+    def max_at(x, y):
+        cx = max(0, min(w - 1, round(x)))
+        cy = max(0, min(h - 1, round(y)))
+        return max_c[cy * w + cx]
+
+    def eval_edge(fixed, a, b, is_vert, in_sign):
+        span = b - a
+        M = 44
+        vals = []
+        rvals = []
+        c90 = c120 = 0
+        inset = max(4, round(span * 0.012))
+        for i in range(M):
+            t = 0.03 + 0.94 * (i / (M - 1))
+            pos = a + t * span
+            best_v = 0
+            for d in (-2, -1, 0, 1, 2):
+                v = max_at(fixed + d, pos) if is_vert else max_at(pos, fixed + d)
+                if v > best_v:
+                    best_v = v
+            in_c = fixed + in_sign * inset
+            out_c = fixed - in_sign * inset
+            v_in = max_at(in_c, pos) if is_vert else max_at(pos, in_c)
+            out_ok = (0 <= out_c < w) if is_vert else (0 <= out_c < h)
+            v_out = (max_at(out_c, pos) if is_vert else max_at(pos, out_c)) if out_ok else v_in
+            ridge = min(max(0, best_v - v_in), max(0, best_v - v_out))
+            vals.append(best_v)
+            rvals.append(ridge)
+            if best_v > 85 and ridge > 18:
+                c90 += 1
+            if best_v > 115 and ridge > 38:
+                c120 += 1
+        vals.sort()
+        rvals.sort()
+        si = int(M * 0.18)
+        cnt = M - si
+        return c90 / M, c120 / M, sum(vals[si:]) / cnt, sum(rvals[si:]) / cnt
 
     bx0 = bx1 = by0 = by1 = -1
-    for frac in (0.42, 0.30, 0.22):
-        lx = next((x for x in range(w) if x_bright[x] > h * frac), -1)
-        rx = next((x for x in range(w - 1, -1, -1) if x_bright[x] > h * frac), -1)
-        ty = next((y for y in range(h) if y_bright[y] > w * frac), -1)
-        by = next((y for y in range(h - 1, -1, -1) if y_bright[y] > w * frac), -1)
-        if lx >= 0 and rx - lx > w * 0.35 and ty >= 0 and by - ty > h * 0.35:
-            bw, bh = rx - lx, by - ty
-            if max(bw, bh) / min(bw, bh) <= 1.18:
-                bx0, bx1, by0, by1 = lx, rx, ty, by
-                break
+    best_sc = -1e9
+    min_side = min_dim * 0.30
+    for i in range(len(cand_x)):
+        for j in range(i + 1, len(cand_x)):
+            x0, x1 = cand_x[i], cand_x[j]
+            bw_ = x1 - x0
+            if bw_ < min_side:
+                continue
+            for k in range(len(cand_y)):
+                for l in range(k + 1, len(cand_y)):
+                    y0, y1 = cand_y[k], cand_y[l]
+                    bh_ = y1 - y0
+                    if bh_ < min_side:
+                        continue
+                    sq_err = abs(bw_ - bh_) / max(bw_, bh_)
+                    if sq_err > 0.12:
+                        continue
+                    eL = eval_edge(x0, y0, y1, True, +1)
+                    eR = eval_edge(x1, y0, y1, True, -1)
+                    eT = eval_edge(y0, x0, x1, False, +1)
+                    eB = eval_edge(y1, x0, x1, False, -1)
+                    if eT[0] < 0.78 or eB[0] < 0.78 or eL[0] < 0.78 or eR[0] < 0.62:
+                        continue
+                    avg_v = (eT[2] + eB[2] + eL[2] + eR[2]) / 4.0
+                    avg_r = (eT[3] + eB[3] + eL[3] + eR[3]) / 4.0
+                    avg_s = (eT[1] + eB[1] + eL[1] + min(1.0, eR[1] / 0.80)) / 4.0
+                    avg_c = (eT[0] + eB[0] + eL[0] + min(1.0, eR[0] / 0.80)) / 4.0
+                    size_r = ((bw_ + bh_) * 0.5) / min_dim
+                    sc = avg_s * 120.0 + avg_r * 1.4 + avg_v * 0.45 + avg_c * 60.0 + size_r * 25.0 - sq_err * 650.0
+                    if sc > best_sc:
+                        best_sc = sc
+                        bx0, by0, bx1, by1 = x0, y0, x1, y1
 
     if bx0 < 0:
-        side = min(w, h) * 0.88
+        x_bright = [0] * w
+        y_bright = [0] * h
+        for y in range(h):
+            ro = y * w
+            for x in range(w):
+                if max_c[ro + x] > 90:
+                    x_bright[x] += 1
+                    y_bright[y] += 1
+        for frac in (0.42, 0.30, 0.22):
+            lx = next((x for x in range(w) if x_bright[x] > h * frac), -1)
+            rx = next((x for x in range(w - 1, -1, -1) if x_bright[x] > h * frac), -1)
+            ty = next((y for y in range(h) if y_bright[y] > w * frac), -1)
+            by = next((y for y in range(h - 1, -1, -1) if y_bright[y] > w * frac), -1)
+            if lx >= 0 and rx - lx > w * 0.35 and ty >= 0 and by - ty > h * 0.35:
+                bw_, bh_ = rx - lx, by - ty
+                if max(bw_, bh_) / min(bw_, bh_) <= 1.18:
+                    bx0, bx1, by0, by1 = lx, rx, ty, by
+                    break
+
+    if bx0 < 0:
+        side = min_dim * 0.88
         bx0, by0 = round((w - side) / 2), round((h - side) / 2)
         bx1, by1 = round(bx0 + side), round(by0 + side)
 

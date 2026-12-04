@@ -15,14 +15,15 @@
   'use strict';
 
   const COLORS = {
-    R: { id: 'R', name: 'Đỏ', hex: '#ef4444', symbol: '■' },
+    R: { id: 'R', name: 'Đỏ', hex: '#ef4444', symbol: '•' },
     O: { id: 'O', name: 'Cam', hex: '#f97316', symbol: '×' },
     Y: { id: 'Y', name: 'Vàng', hex: '#facc15', symbol: '+' },
     G: { id: 'G', name: 'Xanh lá', hex: '#22c55e', symbol: '△' },
     C: { id: 'C', name: 'Xanh ngọc', hex: '#06b6d4', symbol: '★' },
     B: { id: 'B', name: 'Xanh dương', hex: '#2563eb', symbol: '◇' },
     P: { id: 'P', name: 'Tím', hex: '#a855f7', symbol: 'o' },
-    K: { id: 'K', name: 'Hồng', hex: '#ec4899', symbol: '♥' }
+    K: { id: 'K', name: 'Hồng', hex: '#ec4899', symbol: '♥' },
+    W: { id: 'W', name: 'Trắng', hex: '#e2e8f0', symbol: '○' }
   };
 
   function rgbToHsl(r, g, b) {
@@ -41,7 +42,11 @@
   }
 
   function classifyColor(rgb) {
-    const [h] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+    const [r, g, b] = rgb;
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    if (mn >= 122 && (mx - mn) < 46) return 'W';
+    const [h] = rgbToHsl(r, g, b);
     if (h < 14 || h >= 340) return 'R';
     if (h < 38) return 'O';
     if (h < 68) return 'Y';
@@ -66,18 +71,23 @@
       return [data[p], data[p + 1], data[p + 2]];
     };
 
-    // Detect cyan/blue frame & grid lines
+    // Detect cyan/blue frame & grid lines (stride 1 perpendicular so thin 1px borders are never skipped)
     const xLine = new Int32Array(w);
     const yLine = new Int32Array(h);
     for (let y = 0; y < h; y += 2) {
       const ro = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        const p = ro + x * 4;
+        const r = data[p], g = data[p + 1], b = data[p + 2];
+        if (b > 88 && g > 50 && r < 185 && (b - r) > 20) xLine[x] += 2;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const ro = y * w * 4;
       for (let x = 0; x < w; x += 2) {
         const p = ro + x * 4;
         const r = data[p], g = data[p + 1], b = data[p + 2];
-        if (b > 88 && g > 50 && (b - r) > 20) {
-          xLine[x] += 2;
-          yLine[y] += 2;
-        }
+        if (b > 88 && g > 50 && r < 185 && (b - r) > 20) yLine[y] += 2;
       }
     }
 
@@ -87,24 +97,25 @@
         if (arr[i] <= thr) continue;
         if (out.length && i <= out[out.length - 1][1] + 6) {
           out[out.length - 1][1] = i;
+          if (arr[i] > out[out.length - 1][2]) out[out.length - 1][2] = arr[i];
         } else {
-          out.push([i, i]);
+          out.push([i, i, arr[i]]);
         }
+      }
+      if (out.length > 24) {
+        out.sort((a, b) => b[2] - a[2]);
+        out.length = 24;
+        out.sort((a, b) => a[0] - b[0]);
       }
       return out.map(([a, b]) => (a + b) / 2);
     }
 
-    const xs = extractRuns(xLine, h * 0.42);
-    const ys = extractRuns(yLine, w * 0.42);
-    const lefts = xs.filter((x) => x < w * 0.38);
-    const rights = xs.filter((x) => x > w * 0.62);
-    const tops = ys.filter((y) => y < h * 0.38);
-    const bots = ys.filter((y) => y > h * 0.62);
+    const minDim = Math.min(w, h);
+    let xs = extractRuns(xLine, minDim * 0.25);
+    let ys = extractRuns(yLine, minDim * 0.25);
 
-    if (!lefts.length) lefts.push(w * 0.01);
-    if (!rights.length) rights.push(w * 0.99);
-    if (!tops.length) tops.push(h * 0.01);
-    if (!bots.length) bots.push(h * 0.99);
+    if (xs.length < 2) xs = [w * 0.01, w * 0.99];
+    if (ys.length < 2) ys = [h * 0.01, h * 0.99];
 
     function checkerScore(x0, y0, x1, y1) {
       const cw = (x1 - x0) / N;
@@ -132,20 +143,24 @@
 
     let best = null;
     let bestSc = -1e9;
-    const minSide = Math.min(w, h) * 0.45;
+    const minSide = minDim * 0.26;
 
-    for (const x0 of lefts) {
-      for (const x1 of rights) {
+    for (let i = 0; i < xs.length; i++) {
+      const x0 = xs[i];
+      for (let j = i + 1; j < xs.length; j++) {
+        const x1 = xs[j];
         const bw = x1 - x0;
         if (bw < minSide) continue;
-        for (const y0 of tops) {
-          for (const y1 of bots) {
+        for (let k = 0; k < ys.length; k++) {
+          const y0 = ys[k];
+          for (let l = k + 1; l < ys.length; l++) {
+            const y1 = ys[l];
             const bh = y1 - y0;
             if (bh < minSide) continue;
             const sqErr = Math.abs(bw - bh) / Math.max(bw, bh);
             if (sqErr > 0.045) continue;
             const chSc = checkerScore(x0, y0, x1, y1);
-            const sc = chSc * 5.0 - sqErr * 80.0 + (bw / Math.max(w, h)) * 25.0;
+            const sc = chSc * 5.0 - sqErr * 80.0 + (bw / minDim) * 25.0;
             if (sc > bestSc) {
               bestSc = sc;
               best = { x0, y0, x1, y1, bw, bh, checkerScore: chSc };
@@ -198,12 +213,22 @@
       const [r, g, b] = rgb;
       const mx = Math.max(r, g, b);
       const mn = Math.min(r, g, b);
-      // Reject dark board bg and grayscale overlays (pause icon ||, mouse cursor!)
       if (mx < 115) return false;
       if (mx - mn < 46) return false;
       const distBg = Math.hypot(r - bgMed[0], g - bgMed[1], b - bgMed[2]);
       if (distBg < 66) return false;
       return true;
+    }
+
+    function isWhiteBallPixel(rgb) {
+      const [r, g, b] = rgb;
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      // Bright neutral silver-white ball surface (distinct from dark board bg)
+      if (mn < 122 || mx < 145) return false;
+      if (mx - mn >= 46) return false;
+      const distBg = Math.hypot(r - bgMed[0], g - bgMed[1], b - bgMed[2]);
+      return distBg >= 140;
     }
 
     const bigGrid = Array.from({ length: N }, () => new Array(N).fill(null));
@@ -222,27 +247,53 @@
 
         const inVivid = [];
         const outVivid = [];
+        let inWhite = 0, outWhite = 0;
         let inTot = 0, outTot = 0;
+        const outQuadC = [0, 0, 0, 0];
+        const outQuadW = [0, 0, 0, 0];
+        const outQuadT = [0, 0, 0, 0];
+        const inQuadW = [0, 0, 0, 0];
+        const inQuadT = [0, 0, 0, 0];
 
         for (let dy = -lim; dy <= lim; dy += step) {
           for (let dx = -lim; dx <= lim; dx += step) {
             const d = Math.hypot(dx, dy) / rad;
-            if (d <= 0.13) {
+            const q = (dx >= 0 ? 1 : 0) + (dy >= 0 ? 2 : 0);
+            if (d <= 0.14) {
               inTot++;
+              inQuadT[q]++;
               const rgb = getPx(cx + dx, cy + dy);
               if (isVividBallPixel(rgb)) inVivid.push(rgb);
-            } else if (d >= 0.22 && d <= 0.34) {
+              else if (isWhiteBallPixel(rgb)) { inWhite++; inQuadW[q]++; }
+            } else if (d >= 0.24 && d <= 0.34) {
               outTot++;
+              outQuadT[q]++;
               const rgb = getPx(cx + dx, cy + dy);
-              if (isVividBallPixel(rgb)) outVivid.push(rgb);
+              if (isVividBallPixel(rgb)) { outVivid.push(rgb); outQuadC[q]++; }
+              else if (isWhiteBallPixel(rgb)) { outWhite++; outQuadW[q]++; }
             }
           }
         }
 
         const inRatio = inTot ? inVivid.length / inTot : 0;
+        const inWhiteRatio = inTot ? inWhite / inTot : 0;
         const outRatio = outTot ? outVivid.length / outTot : 0;
+        const outWhiteRatio = outTot ? outWhite / outTot : 0;
+        const outAnyRatio = outRatio + outWhiteRatio;
 
-        if (outRatio >= 0.52) {
+        let outColorQuads = 0;
+        let outWhiteQuads = 0;
+        let inWhiteQuads = 0;
+        for (let q = 0; q < 4; q++) {
+          if (outQuadT[q] && outQuadC[q] / outQuadT[q] >= 0.35) outColorQuads++;
+          if (outQuadT[q] && outQuadW[q] / outQuadT[q] >= 0.35) outWhiteQuads++;
+          if (inQuadT[q] && inQuadW[q] / inQuadT[q] >= 0.35) inWhiteQuads++;
+        }
+        const centerPx = getPx(cx, cy);
+        const centerBright = Math.min(centerPx[0], centerPx[1], centerPx[2]) >= 100;
+
+        // 1. Big colored ball (fills outer ring >= 50% across >= 3 quadrants)
+        if (outRatio >= 0.50 && outColorQuads >= 3) {
           const medRgb = [
             median(outVivid.map((p) => p[0])),
             median(outVivid.map((p) => p[1])),
@@ -250,13 +301,25 @@
           ];
           bigGrid[r][c] = classifyColor(medRgb);
           bigCount++;
-        } else if (inRatio >= 0.38 && outRatio < 0.35) {
+        }
+        // 2. Big WHITE ball (circularly balanced bright white in inner disk + >=3 outer quadrants; rejects cursors & pause ||)
+        else if (outWhiteRatio >= 0.50 && outRatio < 0.25 && outWhiteQuads >= 3 && inWhiteRatio >= 0.50 && centerBright) {
+          bigGrid[r][c] = 'W';
+          bigCount++;
+        }
+        // 3. Small colored preview ball (strictly confined to inner disk, empty outer ring — upcoming spawn, NOT movable!)
+        else if (inRatio >= 0.36 && outAnyRatio < 0.28) {
           const medRgb = [
             median(inVivid.map((p) => p[0])),
             median(inVivid.map((p) => p[1])),
             median(inVivid.map((p) => p[2]))
           ];
           smallGrid[r][c] = classifyColor(medRgb);
+          smallCount++;
+        }
+        // 4. Small WHITE preview ball (all 4 inner quadrants bright white, empty outer ring — rejects asymmetric mouse cursors!)
+        else if (inWhiteRatio >= 0.48 && inRatio < 0.18 && outAnyRatio < 0.22 && inWhiteQuads === 4 && centerBright) {
+          smallGrid[r][c] = 'W';
           smallCount++;
         }
       }
